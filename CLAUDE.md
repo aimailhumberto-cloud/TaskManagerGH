@@ -40,7 +40,7 @@ Contexto para sesiones de Claude Code. Estado tomado el 2026-11-15 de los hilos 
 
 ## Reglas de trabajo
 
-- Varios hilos suben al mismo `main`. **`git pull` antes de empezar y antes de cada push.** No pisar áreas que otro hilo tenga abiertas (motor = `src/lib/cerebro/*` + ruta del agente; mapa = `src/app/cerebro/*`).
+- Varios hilos suben al mismo `main`. **`git pull` antes de empezar y antes de cada push.** No pisar áreas que otro hilo tenga abiertas. Según HB (28-nov), el motor (`src/lib/cerebro/*` + ruta del agente) y el mapa (`src/app/cerebro/*`) los lleva el hilo de Code del Cerebro; revisar `git log` antes de tocar una pantalla por si otro hilo subió algo (p. ej. «Store check»).
 - No tocar el vault de producción ni ajustes de la cuenta sin autorización explícita de HB. Aprobaciones pendientes del Cerebro las aprueba HB, no Claude.
 - No escribir llaves ni credenciales en código, docs o chat.
 - Probar con datos de prueba y decir cuándo algo no se verificó con los datos reales.
