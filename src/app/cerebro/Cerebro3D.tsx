@@ -8,10 +8,13 @@ import type { NodeData, LinkData } from './types';
 import { drawBubble, familyOf } from './bubbleArt';
 import { drawPanamaFlag, drawCanadaFlag, drawUSAFlag, drawBelizeFlag, drawTrinidadFlag } from './nodeArt';
 import { cerebroTray } from './useCanvasRenderLoop';
+import { renderFormattedBody } from './bodyFormat';
 
 interface Props {
   getNodes: () => NodeData[];
   getLinks: () => LinkData[];
+  /** El cerebro completo (todas las fichas y conexiones), para abrir capas más allá de lo que se ve en el mapa. */
+  getAll?: () => { nodes: any[]; links: LinkData[] };
   onSelect: (n: NodeData) => void;
   onClose: () => void;
   selectedId?: string | null;
@@ -19,23 +22,24 @@ interface Props {
 }
 
 const FACE = 192; // tamaño del dibujo de cada cara (px)
+const FACE_SMALL = 128; // las fichas de capas extra llevan una cara más liviana (menos memoria)
 const MAX_NODES = 220;
 
 const initialsOf = (t: string) => t.replace(/^[A-Za-z ]+:s*/, '').split(/s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase();
 /** Cara de respaldo: el círculo de su color con las iniciales (cuando la foto no se puede usar en 3D). */
-function plainFace(n: NodeData): HTMLCanvasElement {
-  const cv = document.createElement('canvas'); cv.width = cv.height = FACE; const ctx = cv.getContext('2d')!; const fam = familyOf(n.type), r = FACE / 2 - 6;
-  ctx.beginPath(); ctx.arc(FACE / 2, FACE / 2, r, 0, Math.PI * 2); ctx.fillStyle = fam.fill; ctx.fill(); ctx.lineWidth = 8; ctx.strokeStyle = fam.ring; ctx.stroke();
-  ctx.fillStyle = '#ffffff'; ctx.font = `700 ${Math.round(r * 0.75)}px Poppins, system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(initialsOf(String(n.title || n.id)), FACE / 2, FACE / 2 + 4);
+function plainFace(n: NodeData, S = FACE): HTMLCanvasElement {
+  const cv = document.createElement('canvas'); cv.width = cv.height = S; const ctx = cv.getContext('2d')!; const fam = familyOf(n.type), r = S / 2 - 6;
+  ctx.beginPath(); ctx.arc(S / 2, S / 2, r, 0, Math.PI * 2); ctx.fillStyle = fam.fill; ctx.fill(); ctx.lineWidth = S / 24; ctx.strokeStyle = fam.ring; ctx.stroke();
+  ctx.fillStyle = '#ffffff'; ctx.font = `700 ${Math.round(r * 0.75)}px Poppins, system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(initialsOf(String(n.title || n.id)), S / 2, S / 2 + S / 48);
   return cv;
 }
 /** Vidrio sobre la cara: sombra hacia el borde (para que no se vea plana) y un reflejo curvo arriba, como una canica. */
 function glaze(cv: HTMLCanvasElement) {
-  const ctx = cv.getContext('2d'); if (!ctx) return; const c = FACE / 2, r = FACE / 2 - 6;
+  const ctx = cv.getContext('2d'); if (!ctx) return; const S = cv.width, c = S / 2, r = S / 2 - 6;
   ctx.save(); ctx.beginPath(); ctx.arc(c, c, r, 0, Math.PI * 2); ctx.clip();
   const sh = ctx.createRadialGradient(c - r * 0.15, c - r * 0.2, r * 0.45, c, c, r);
   sh.addColorStop(0, 'rgba(0,0,0,0)'); sh.addColorStop(0.75, 'rgba(2,8,24,0.12)'); sh.addColorStop(1, 'rgba(2,8,24,0.5)');
-  ctx.fillStyle = sh; ctx.fillRect(0, 0, FACE, FACE);
+  ctx.fillStyle = sh; ctx.fillRect(0, 0, S, S);
   ctx.translate(c - r * 0.32, c - r * 0.46); ctx.rotate(-0.5); ctx.scale(1, 0.55);
   const hl = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 0.5);
   hl.addColorStop(0, 'rgba(255,255,255,0.55)'); hl.addColorStop(0.5, 'rgba(255,255,255,0.16)'); hl.addColorStop(1, 'rgba(255,255,255,0)');
@@ -46,14 +50,14 @@ function glaze(cv: HTMLCanvasElement) {
 }
 const tainted = (cv: HTMLCanvasElement) => { try { cv.getContext('2d')!.getImageData(0, 0, 1, 1); return false; } catch { return true; } };
 /** La cara de la ficha: el mismo dibujo de la burbuja del mapa, en un lienzo cuadrado. Devuelve el lienzo que se puede usar. */
-function faceCanvas(n: NodeData): HTMLCanvasElement {
-  const cv = document.createElement('canvas'); cv.width = cv.height = FACE; paintFace(n, cv);
-  const out = tainted(cv) ? plainFace(n) : cv; glaze(out); return out;
+function faceCanvas(n: NodeData, S = FACE): HTMLCanvasElement {
+  const cv = document.createElement('canvas'); cv.width = cv.height = S; paintFace(n, cv);
+  const out = tainted(cv) ? plainFace(n, S) : cv; glaze(out); return out;
 }
 function paintFace(n: NodeData, cv: HTMLCanvasElement) {
   const ctx = cv.getContext('2d'); if (!ctx) return;
-  ctx.clearRect(0, 0, FACE, FACE);
-  const c = { ...n, x: FACE / 2, y: FACE / 2 } as NodeData; const nid = n.id.toLowerCase(), r = FACE / 2 - 6;
+  const S = cv.width; ctx.clearRect(0, 0, S, S);
+  const c = { ...n, x: S / 2, y: S / 2 } as NodeData; const nid = n.id.toLowerCase(), r = S / 2 - 6;
   try {
     drawBubble(ctx, c, {
       r, scale: 1, selected: false, hovered: false, open: false, working: n.memory_tier === 'working',
@@ -78,7 +82,7 @@ function glowTexture(THREE: any) {
   const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
 
-export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selectedId, L }: Props) {
+export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClose, selectedId, L }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [state, setState] = useState<'cargando' | 'listo' | 'error'>('cargando');
   const fireRef = useRef<(id: string) => void>(() => {});
@@ -91,6 +95,19 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
   const backRef = useRef<() => void>(() => {});
   const wideRef = useRef<() => void>(() => {});
   const fitRef = useRef<() => void>(() => {});
+  const addLayerRef = useRef<() => void>(() => {});
+  const removeLayerRef = useRef<() => void>(() => {});
+  const [otherCard, setOtherCard] = useState<{ title: string; type?: string; owner?: string; body?: string; loading?: boolean } | null>(null);
+  const openOtherRef = useRef<(brain: string, id: string, title: string) => void>(() => {});
+  openOtherRef.current = async (brain: string, id: string, title: string) => {
+    setOtherCard({ title, loading: true });
+    try {
+      const r = await fetch(`/api/admin/brains-graph?brain=${encodeURIComponent(brain)}&node=${encodeURIComponent(id)}`, { cache: 'no-store' });
+      const j = await r.json();
+      setOtherCard(j?.ok ? { title: j.note.title, type: j.note.type, owner: j.note.owner, body: j.note.body } : { title, body: j?.error || L('No se pudo abrir.', 'Could not open it.') });
+    } catch { setOtherCard({ title, body: L('No se pudo abrir.', 'Could not open it.') }); }
+  };
+  const [layerInfo, setLayerInfo] = useState<{ shown: number; total: number; count: number; full: boolean; loose?: boolean } | null>(null);
   const insideRef = useRef<string | null>(null);
   const nameOf = (n: NodeData) => String(n.title || n.id).replace(/^[A-Za-z ]+:\s*/, '');
   useEffect(() => {
@@ -151,10 +168,33 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         const DEPTH: Record<string, number> = { '#6f9bff': 0, '#4cc9ff': 0.55, '#4fe0d0': -0.55, '#b3a2ff': -0.3, '#ffb066': 0.35, '#ff8cc0': -0.75, '#ffd75e': -0.85, '#9db0d8': 0.8 };
         let seed = 7; const rnd = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
         const glow = glowTexture(THREE);
-        type N3 = { n: NodeData; pos: any; rad: number; mesh: any; face: any; halo: any; canvas: HTMLCanvasElement; tex: any; flash: number; ring: string; label?: any };
+        // layer: 0 = lo que se ve en el mapa; 1, 2… = capas abiertas en el 3D. born: cuándo nació (para que aparezca creciendo).
+        type N3 = { n: NodeData; pos: any; rad: number; mesh: any; face: any; halo: any; canvas: HTMLCanvasElement; tex: any; flash: number; ring: string; label?: any; labelDy?: number; layer: number; born: number; brain?: string };
         const n3 = new Map<string, N3>();
         const meshes: any[] = [];
         const sphereGeo = new THREE.SphereGeometry(1, 40, 28);
+        const addNode = (n: NodeData, pos: any, rad: number, layer = 0, brain?: string, key = n.id): N3 => {
+          const fam = familyOf(n.type);
+          const canvas = faceCanvas(n, layer || brain ? FACE_SMALL : FACE);
+          const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+          const face = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false }));
+          // La cara va encima de su vidrio (si no, el vidrio la vela de cerca); el reflejo ya va pintado en la cara.
+          face.scale.setScalar(rad * 1.9); face.position.copy(pos); face.renderOrder = 2; scene.add(face);
+          const mat = new THREE.MeshPhysicalMaterial({ color: new THREE.Color(fam.ring), roughness: 0.08, metalness: 0.0, clearcoat: 1, clearcoatRoughness: 0.06, transparent: true, opacity: 0.16, emissive: new THREE.Color(fam.fill), emissiveIntensity: 0.1, depthWrite: false });
+          // Borde de vidrio: la orilla de la esfera brilla y se ve más sólida que el centro (efecto Fresnel).
+          mat.onBeforeCompile = (sh: any) => {
+            sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>',
+              'float fr = pow(1.0 - abs(dot(normalize(vViewPosition), normal)), 2.6);\n' +
+              'outgoingLight += mix(diffuse, vec3(1.0), 0.2) * fr * 0.8;\n' +
+              'diffuseColor.a = max(diffuseColor.a, fr * 0.65);\n#include <opaque_fragment>');
+          };
+          const mesh = new THREE.Mesh(sphereGeo, mat); mesh.scale.setScalar(rad); mesh.position.copy(pos); mesh.userData.id = key; scene.add(mesh); meshes.push(mesh);
+          const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color: new THREE.Color(fam.ring), transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false }));
+          halo.scale.setScalar(rad * 3.2); halo.position.copy(pos); halo.renderOrder = -1; scene.add(halo);
+          const v: N3 = { n, pos, rad, mesh, face, halo, canvas, tex, flash: 0, ring: fam.ring, layer, born: layer || brain ? performance.now() : 0, brain };
+          n3.set(key, v); return v;
+        };
+        const placeAt = (v: N3) => { v.mesh.position.copy(v.pos); v.face.position.copy(v.pos); v.halo.position.copy(v.pos); if (v.label) v.label.position.copy(v.pos).add(new THREE.Vector3(0, v.labelDy ?? -v.rad * 1.15, 0)); };
         let stemI = 0;
         for (const n of nodes) {
           const fam = familyOf(n.type);
@@ -173,28 +213,11 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
             const bulge = Math.sqrt(Math.max(0, 1 - (dx * dx + dy * dy) / 1.4));
             pz = (DEPTH[fam.ring] ?? 0) * R * 0.45 + (rnd() - 0.5) * R * 0.5 * (0.4 + bulge);
           }
-          const pos = new THREE.Vector3(px, py, pz);
-          const canvas = faceCanvas(n);
-          const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
-          const face = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false }));
-          // La cara va encima de su vidrio (si no, el vidrio la vela de cerca); el reflejo ya va pintado en la cara.
-          face.scale.setScalar(rad * 1.9); face.position.copy(pos); face.renderOrder = 2; scene.add(face);
-          const mat = new THREE.MeshPhysicalMaterial({ color: new THREE.Color(fam.ring), roughness: 0.08, metalness: 0.0, clearcoat: 1, clearcoatRoughness: 0.06, transparent: true, opacity: 0.16, emissive: new THREE.Color(fam.fill), emissiveIntensity: 0.1, depthWrite: false });
-          // Borde de vidrio: la orilla de la esfera brilla y se ve más sólida que el centro (efecto Fresnel).
-          mat.onBeforeCompile = (sh: any) => {
-            sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>',
-              'float fr = pow(1.0 - abs(dot(normalize(vViewPosition), normal)), 2.6);\n' +
-              'outgoingLight += mix(diffuse, vec3(1.0), 0.2) * fr * 0.8;\n' +
-              'diffuseColor.a = max(diffuseColor.a, fr * 0.65);\n#include <opaque_fragment>');
-          };
-          const mesh = new THREE.Mesh(sphereGeo, mat); mesh.scale.setScalar(rad); mesh.position.copy(pos); mesh.userData.id = n.id; scene.add(mesh); meshes.push(mesh);
-          const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color: new THREE.Color(fam.ring), transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false }));
-          halo.scale.setScalar(rad * 3.2); halo.position.copy(pos); halo.renderOrder = -1; scene.add(halo);
-          n3.set(n.id, { n, pos, rad, mesh, face, halo, canvas, tex, flash: 0, ring: fam.ring });
+          addNode(n, new THREE.Vector3(px, py, pz), rad);
         }
         // ---- Profundidad: polvo suspendido (lo cercano pasa rápido, lo lejano despacio) y la membrana del cerebro ----
         const box = new THREE.Vector3(1, 1, 1);
-        for (const v of n3.values()) if (!inTray(v.n)) box.set(Math.max(box.x, Math.abs(v.pos.x) + v.rad), Math.max(box.y, Math.abs(v.pos.y) + v.rad), Math.max(box.z, Math.abs(v.pos.z) + v.rad));
+        for (const v of n3.values()) if (!inTray(v.n) && !v.brain) box.set(Math.max(box.x, Math.abs(v.pos.x) + v.rad), Math.max(box.y, Math.abs(v.pos.y) + v.rad), Math.max(box.z, Math.abs(v.pos.z) + v.rad));
         const DUST = W() < 768 ? 800 : 2000;
         const dustPos = new Float32Array(DUST * 3);
         for (let i = 0; i < DUST; i++) {
@@ -204,7 +227,7 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         }
         const dustGeo = new THREE.BufferGeometry(); dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
         const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({ map: glow, color: 0x8fd8ff, size: 0.16, sizeAttenuation: true, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false }));
-        scene.add(dust);
+        scene.add(dust); const box0 = box.clone();
         const membraneMat = new THREE.ShaderMaterial({
           uniforms: { color: { value: new THREE.Color(0x3fa9ff) }, strength: { value: 0.26 } },
           vertexShader: 'varying vec3 vN; varying vec3 vV; void main(){ vN = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position, 1.0); vV = -mv.xyz; gl_Position = projectionMatrix * mv; }',
@@ -214,8 +237,20 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         // Una sola membrana acostada y, encima, la cisura entre los dos hemisferios: un arco tenue que va por el medio.
         const memGeo = new THREE.SphereGeometry(1, 64, 48), bz = Math.max(box.z, box.y * 0.75) * 1.15;
         const shell = new THREE.Mesh(memGeo, membraneMat); shell.scale.set(box.x * 1.14, box.y * 1.14, bz); scene.add(shell);
-        const fis: any[] = []; for (let i = 0; i <= 48; i++) { const t = -0.15 * Math.PI + (i / 48) * 1.3 * Math.PI; fis.push(new THREE.Vector3(0, Math.sin(t) * box.y * 1.12, Math.cos(t) * bz * 0.98)); }
-        scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(fis), new THREE.LineBasicMaterial({ color: 0x5fb8ff, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false })));
+        const fissurePts = (bzz: number) => { const p: any[] = []; for (let i = 0; i <= 48; i++) { const t = -0.15 * Math.PI + (i / 48) * 1.3 * Math.PI; p.push(new THREE.Vector3(0, Math.sin(t) * box.y * 1.12, Math.cos(t) * bzz * 0.98)); } return p; };
+        const fissure = new THREE.Line(new THREE.BufferGeometry().setFromPoints(fissurePts(bz)), new THREE.LineBasicMaterial({ color: 0x5fb8ff, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false }));
+        scene.add(fissure);
+        // Al abrir o cerrar capas el cerebro crece o se encoge: se vuelve a medir y la membrana, la cisura y el polvo lo siguen.
+        const updateShape = () => {
+          box.set(1, 1, 1);
+          for (const v of n3.values()) if (!inTray(v.n) && !v.brain) box.set(Math.max(box.x, Math.abs(v.pos.x) + v.rad), Math.max(box.y, Math.abs(v.pos.y) + v.rad), Math.max(box.z, Math.abs(v.pos.z) + v.rad));
+          const bzz = Math.max(box.z, box.y * 0.75) * 1.15;
+          shell.scale.set(box.x * 1.14, box.y * 1.14, bzz);
+          fissure.geometry.dispose(); fissure.geometry = new THREE.BufferGeometry().setFromPoints(fissurePts(bzz));
+          dust.scale.set(box.x / box0.x, box.y / box0.y, Math.max(box.z, box.x * 0.7) / Math.max(box0.z, box0.x * 0.7));
+          if (typeof relocateRef === 'function') relocateRef();
+        };
+        let relocateRef: (() => void) | null = null;
         // El tronco: una envoltura angosta alrededor de la memoria temporal.
         if (stem.length) {
           const rows = Math.ceil(stem.length / 2);
@@ -224,18 +259,22 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         }
 
         // ---- Encuadre: la cámara mide el cerebro y la pantalla y se para justo para que quepa entero, aun girando ----
+        // (extraReach: el espacio que ocupan los otros cerebros alrededor; se declara más abajo)
         const fitView = () => {
           let hw = box.x * 1.16, top = box.y * 1.14, bot = -box.y * 1.14;
           for (const v of n3.values()) { hw = Math.max(hw, Math.hypot(v.pos.x, v.pos.z) + v.rad); top = Math.max(top, v.pos.y + v.rad); bot = Math.min(bot, v.pos.y - v.rad - 0.9); }
+          hw += extraReach; top += extraReach * 0.4; bot -= extraReach * 0.4;
           const midY = (top + bot) / 2, hh = (top - bot) / 2;
           const vf = (camera.fov * Math.PI) / 360, hf = Math.atan(Math.tan(vf) * camera.aspect);
           const d = Math.max(hh / Math.tan(vf), hw / Math.tan(hf)) * 1.02 + hw * 0.22;
           return { pos: new THREE.Vector3(0, midY + d * 0.05, d), target: new THREE.Vector3(0, midY, 0), d };
         };
+        let extraReach = 0; // lo que agregan los otros cerebros alrededor
         const fit0 = fitView(); camera.position.copy(fit0.pos);
 
         // Las imágenes de las fichas cargan aparte: se vuelven a pintar las caras unas veces al principio.
-        const repaint = () => { for (const v of n3.values()) { const cv = faceCanvas(v.n); v.canvas = cv; v.tex.image = cv; v.tex.needsUpdate = true; } };
+        const repaintOne = (v: N3) => { const cv = faceCanvas(v.n, v.canvas.width); v.canvas = cv; v.tex.image = cv; v.tex.needsUpdate = true; };
+        const repaint = () => { for (const v of n3.values()) repaintOne(v); };
         const repaints = [500, 1500, 3500, 7000].map(ms => window.setTimeout(repaint, ms));
 
         // Nombres: los de las fichas más grandes y la elegida.
@@ -249,17 +288,17 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         }
 
         // ---- Conexiones: curvas en el espacio ----
-        type E3 = { a: string; b: string; curve: any; line: any };
+        type E3 = { a: string; b: string; curve: any; line: any; k: string; bridge?: boolean };
         const edges: E3[] = []; const adj = new Map<string, E3[]>();
         // Cada conexión va del borde de una esfera al borde de la otra (no de centro a centro, así no queda colgando),
         // con un degradado del color de una al de la otra. La niebla la apaga igual que a sus esferas.
         const linkMat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false });
         const seen = new Set<string>();
         const colA = new THREE.Color(), colB = new THREE.Color(), colT = new THREE.Color();
-        for (const l of getLinks()) {
-          if (!ids.has(l.source) || !ids.has(l.target) || l.source === l.target) continue;
-          const k = l.source < l.target ? l.source + '|' + l.target : l.target + '|' + l.source; if (seen.has(k)) continue; seen.add(k);
-          const va = n3.get(l.source)!, vb = n3.get(l.target)!; const A0 = va.pos, B0 = vb.pos;
+        const addEdge = (a: string, b: string, bridge = false): E3 | null => {
+          if (a === b) return null; const va = n3.get(a), vb = n3.get(b); if (!va || !vb) return null;
+          const k = a < b ? a + '|' + b : b + '|' + a; if (seen.has(k)) return null; seen.add(k);
+          const l = { source: a, target: b }; const A0 = va.pos, B0 = vb.pos;
           const mid = A0.clone().add(B0).multiplyScalar(0.5); const out = mid.clone().normalize().multiplyScalar(A0.distanceTo(B0) * 0.18); mid.add(out);
           const A = A0.clone().add(mid.clone().sub(A0).setLength(va.rad * 0.98)), B = B0.clone().add(mid.clone().sub(B0).setLength(vb.rad * 0.98));
           const curve = new THREE.QuadraticBezierCurve3(A, mid, B);
@@ -268,20 +307,37 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
           const cols = new Float32Array(25 * 3); for (let i = 0; i <= 24; i++) { colT.copy(colA).lerp(colB, i / 24); cols[i * 3] = colT.r; cols[i * 3 + 1] = colT.g; cols[i * 3 + 2] = colT.b; }
           geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
           const line = new THREE.Line(geo, linkMat.clone()); scene.add(line);
-          const e = { a: l.source, b: l.target, curve, line }; edges.push(e);
+          const e: E3 = { a: l.source, b: l.target, curve, line, k, bridge }; edges.push(e);
           (adj.get(l.source) || adj.set(l.source, []).get(l.source)!).push(e); (adj.get(l.target) || adj.set(l.target, []).get(l.target)!).push(e);
-        }
+          return e;
+        };
+        for (const l of getLinks()) if (ids.has(l.source) && ids.has(l.target)) addEdge(l.source, l.target);
+        const removeEdge = (e: E3) => {
+          scene.remove(e.line); e.line.geometry.dispose(); e.line.material.dispose(); seen.delete(e.k);
+          const i = edges.indexOf(e); if (i >= 0) edges.splice(i, 1);
+          for (const id of [e.a, e.b]) { const l = adj.get(id); if (l) adj.set(id, l.filter(x => x !== e)); }
+          for (let j = pulses.length - 1; j >= 0; j--) if (pulses[j].e === e) { for (const sp of pulses[j].sprites) { scene.remove(sp); sp.material.dispose(); } pulses.splice(j, 1); }
+        };
+        const removeNode = (key: string) => {
+          const v = n3.get(key); if (!v) return;
+          for (const o of [v.mesh, v.face, v.halo]) scene.remove(o);
+          v.mesh.material.dispose(); v.face.material.dispose(); v.halo.material.dispose(); v.tex.dispose();
+          if (v.label) { scene.remove(v.label); v.label.element?.remove?.(); }
+          const i = meshes.indexOf(v.mesh); if (i >= 0) meshes.splice(i, 1);
+          for (const e of [...(adj.get(key) || [])]) removeEdge(e);
+          adj.delete(key); n3.delete(key);
+        };
 
         // Las conexiones de la esfera elegida (o en la que se está) se ven gruesas, como tubos de luz; el resto sigue fino.
         const tubes: any[] = [];
         const clearTubes = () => { for (const t of tubes.splice(0)) { scene.remove(t); t.geometry.dispose(); t.material.dispose(); } };
-        const tube = (e: E3, radius: number, opacity: number) => {
+        const tube = (e: E3, radius: number, opacity: number, list: any[] = tubes) => {
           const g = new THREE.TubeGeometry(e.curve, 24, radius, 6, false); const lc = e.line.geometry.getAttribute('color');
           const n = g.getAttribute('position').count, cols = new Float32Array(n * 3);
           for (let i = 0; i < n; i++) { const s = Math.min(24, Math.floor(i / 7)); cols[i * 3] = lc.getX(s); cols[i * 3 + 1] = lc.getY(s); cols[i * 3 + 2] = lc.getZ(s); }
           g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
           const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false }));
-          scene.add(m); tubes.push(m);
+          scene.add(m); list.push(m);
         };
         const tubesFor = (id: string, around?: Set<string>) => {
           clearTubes();
@@ -306,6 +362,78 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         }
         fireRef.current = (id: string) => fire(id, 0, null, 1);
 
+        // ---- Capas: cada «+ Capa» trae lo que está conectado a lo que ya se ve, un salto más afuera, hasta el cerebro completo ----
+        const MAX_TOTAL = W() < 768 ? 250 : 600; // tope para que no se ponga lento (celular más bajo)
+        const full = getAll ? getAll() : { nodes: [], links: [] };
+        const fullById = new Map<string, any>((full.nodes || []).map((n: any) => [n.id, n]));
+        const fadj = new Map<string, string[]>();
+        for (const l of full.links || []) {
+          if (!fullById.has(l.source) || !fullById.has(l.target) || l.source === l.target) continue;
+          (fadj.get(l.source) || fadj.set(l.source, []).get(l.source)!).push(l.target); (fadj.get(l.target) || fadj.set(l.target, []).get(l.target)!).push(l.source);
+        }
+        const parentOf = new Map<string, string>(); const layers: string[][] = []; let looseLayer = 0;
+        {
+          const seenL = new Set<string>(n3.keys()); let frontier = [...n3.keys()];
+          while (frontier.length) {
+            const next: string[] = [];
+            for (const id of frontier) for (const nb of fadj.get(id) || []) if (!seenL.has(nb)) { seenL.add(nb); parentOf.set(nb, id); next.push(nb); }
+            if (next.length) layers.push(next); frontier = next;
+          }
+          // Última capa: las fichas sueltas (no se conectan con nada de lo que se ve). Así se llega al cerebro completo.
+          const loose = [...fullById.keys()].filter(id => !seenL.has(id) && !['region', 'community'].includes(fullById.get(id)?.type));
+          if (loose.length) { layers.push(loose); looseLayer = layers.length; }
+        }
+        const deg = (id: string) => (fadj.get(id) || []).length;
+        const ownCount = () => { let c = 0; for (const v of n3.values()) if (!v.brain) c++; return c; };
+        const added: string[][] = [];
+        const reportLayers = () => setLayerInfo({ shown: added.length, total: layers.length, count: ownCount(), full: ownCount() >= MAX_TOTAL, loose: !!looseLayer && added.length === looseLayer });
+        const addLayer = () => {
+          if (insideId || added.length >= layers.length) return;
+          const room = MAX_TOTAL - ownCount(); if (room <= 0) return;
+          const k = added.length + 1, grow = 1 + 0.22 * k;
+          const isLoose = k === looseLayer;
+          const ids2 = layers[added.length].filter(id => !n3.has(id) && (isLoose || n3.has(parentOf.get(id) || ''))).sort((a, b) => deg(b) - deg(a)).slice(0, room);
+          const placed: N3[] = [];
+          for (const id of ids2) {
+            const raw = fullById.get(id), p = n3.get(parentOf.get(id) || ''); if (!raw) continue;
+            if (!p) {
+              // Suelta: en la capa de afuera del cerebro, repartida.
+              const rad = 0.5, u = rnd() * 2 - 1, th = rnd() * Math.PI * 2, rr = 0.82 + 0.18 * rnd(), sq = Math.sqrt(1 - u * u);
+              placed.push(addNode({ ...raw, x: 0, y: 0, radius: rad * 24 } as NodeData, new THREE.Vector3(sq * Math.cos(th) * RX * grow * rr, u * RY * grow * rr, sq * Math.sin(th) * R * 0.8 * grow * rr), rad, k));
+              continue;
+            }
+            // Nace junto a la ficha que la trae, hacia afuera y con algo de profundidad.
+            const out = p.pos.clone(); if (out.length() < 0.5) out.set(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5); out.normalize();
+            const dir = out.multiplyScalar(0.75).add(new THREE.Vector3(rnd() * 2 - 1, rnd() * 2 - 1, rnd() * 2 - 1).multiplyScalar(0.85)).normalize();
+            const rad = Math.max(0.5, Math.min(1.25, 0.45 + Math.sqrt(deg(id)) * 0.13));
+            const pos = p.pos.clone().add(dir.multiplyScalar(p.rad + rad + 1.1 + rnd() * 1.8));
+            const e2 = (pos.x / (RX * grow)) ** 2 + (pos.y / (RY * grow)) ** 2 + (pos.z / (R * 0.8 * grow)) ** 2; if (e2 > 1) pos.multiplyScalar(1 / Math.sqrt(e2));
+            placed.push(addNode({ ...raw, x: 0, y: 0, radius: rad * 24 } as NodeData, pos, rad, k));
+          }
+          // Lo que nació encimado se separa un poco.
+          const everyone = [...n3.values()].filter(v => !v.brain);
+          for (let it = 0; it < 6; it++) for (const a of placed) for (const b of everyone) {
+            if (a === b) continue; const d = a.pos.distanceTo(b.pos), min = a.rad + b.rad + 0.35;
+            if (d < min && d > 1e-4) a.pos.add(a.pos.clone().sub(b.pos).setLength((min - d) * (b.layer === k ? 0.5 : 1)));
+          }
+          for (const a of placed) placeAt(a);
+          for (const a of placed) for (const nb of fadj.get(a.n.id) || []) if (n3.has(nb)) addEdge(a.n.id, nb);
+          added.push(placed.map(v => v.n.id));
+          updateShape(); refit(1100);
+          // Un impulso de cada ficha hacia las que acaba de traer.
+          let shots = 0;
+          for (const a of placed) { const pid = parentOf.get(a.n.id)!; const e = (adj.get(pid) || []).find(x => x.a === a.n.id || x.b === a.n.id); if (e && shots++ < 40) shoot(e, pid, 2, 0.9, 1); }
+          window.setTimeout(() => placed.forEach(v => n3.has(v.n.id) && repaintOne(v)), 1200);
+          linkBridges(); reportLayers();
+        };
+        const removeLayer = () => {
+          if (insideId) return; const ids3 = added.pop(); if (!ids3) return;
+          clearTubes(); setTapped(null); for (const id of ids3) removeNode(id);
+          updateShape(); refit(900); reportLayers();
+        };
+        addLayerRef.current = addLayer; removeLayerRef.current = removeLayer;
+        reportLayers();
+
         // ---- Resplandor, controles y selección ----
         const composer = new EffectComposer(renderer); composer.addPass(new RenderPass(scene, camera));
         const bloom = new UnrealBloomPass(new THREE.Vector2(W(), H()), 0.45, 0.4, 0.78); composer.addPass(bloom); composer.addPass(new OutputPass());
@@ -327,14 +455,16 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
           if (!hit) { const t = performance.now(); if (t - lastEmpty < 380 && !insideId) refit(); lastEmpty = t; return; }
           const v = n3.get(hit.object.userData.id);
           // Desde adentro, tocar otra esfera es saltar a ella (viajando por la conexión).
-          if (v && insideId) { if (v.n.id !== insideId) { onSelect(v.n); hop(v.n.id); } return; }
+          const vk = hit.object.userData.id as string;
+          if (v && insideId) { if (vk !== insideId) { select(v); hop(vk); } return; }
           if (v) {
-            fire(v.n.id, 0, null, 1); onSelect(v.n); setTapped({ id: v.n.id, name: nameOf(v.n) }); tubesFor(v.n.id);
+            fire(vk, 0, null, 1); select(v); setTapped({ id: vk, name: nameOf(v.n) }); tubesFor(vk);
             // Doble toque (dos toques seguidos en la misma esfera): entrar.
-            const nowT = performance.now(); if (lastTap.id === v.n.id && nowT - lastTap.t < 380) enter(v.n.id); lastTap = { id: v.n.id, t: nowT };
+            const nowT = performance.now(); if (lastTap.id === vk && nowT - lastTap.t < 380) enter(vk); lastTap = { id: vk, t: nowT };
           }
         };
         let lastTap = { id: '', t: 0 }, lastEmpty = 0;
+        const select = (v: N3) => { if (v.brain) openOtherRef.current(v.brain, v.n.id, nameOf(v.n)); else { setOtherCard(null); onSelect(v.n); } };
         renderer.domElement.addEventListener('pointerdown', onDown); renderer.domElement.addEventListener('pointerup', onUp);
 
         // ---- Entrar y salir de una esfera ----
@@ -433,7 +563,7 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         renderer.domElement.addEventListener('touchmove', onTouchMove, { passive: true });
         renderer.domElement.addEventListener('touchend', onTouchEnd);
         // Volver a ver el cerebro entero (botón «Encuadrar», doble toque en el fondo, o al cambiar el tamaño de la pantalla).
-        const refit = (dur = 900) => { if (insideId) return; const f = fitView(); flyTo(f.pos, f.target, dur); };
+        const refit = (dur = 900) => { if (insideId) return; const f = fitView(); controls.maxDistance = Math.max(MAXD, f.d * 1.6); flyTo(f.pos, f.target, dur); };
         fitRef.current = () => refit();
         let lastSize = `${W()}x${H()}`;
         const onResize = () => {
@@ -442,8 +572,93 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         };
         const ro = new ResizeObserver(onResize); ro.observe(host);
 
+        // ---- Otros cerebros (solo Owner/Admin, solo lectura): flotan alrededor del propio, cada uno con su membrana,
+        // unidos por un tronco de luz; si la misma persona, empresa o marca está en los dos, se dibuja una sinapsis entre ellas ----
+        const BRAIN_COLORS = [0xb38cff, 0x4fe0d0, 0xffb066, 0xff8cc0, 0x9db0d8];
+        const trunks: E3[] = [], trunkTubes: any[] = [];
+        const normName = (t: string) => String(t || '').replace(/^[A-Za-z ]+:\s*/, '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+          .replace(/\b(dr|dra|miss|ms|mrs|mr|sr|sra|srta|lic|ing)\.?\s+/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+        const NO_BRIDGE = new Set(['core', 'working_memory', 'consolidation_session', 'task', 'routine', 'region', 'community']);
+        const otherBrainNodes: { key: string; name: string }[] = [];
+        const linkBridges = () => {
+          if (!otherBrainNodes.length) return;
+          const mine = new Map<string, string>();
+          for (const [k, v] of n3) {
+            if (v.brain || NO_BRIDGE.has(v.n.type)) continue;
+            mine.set(normName(v.n.title), k);
+            const al = v.n.frontmatter?.aliases; for (const a of Array.isArray(al) ? al : al ? [al] : []) mine.set(normName(String(a)), k);
+          }
+          let made = 0;
+          for (const o of otherBrainNodes) { const m = o.name.length > 2 ? mine.get(o.name) : undefined; if (m && made < 150 && addEdge(m, o.key, true)) made++; }
+        };
+        const brainLabel = (v: N3, text: string, color: string) => {
+          const div = document.createElement('div'); div.textContent = text; div.dataset.fs = '12';
+          Object.assign(div.style, { color: '#f5f3ff', font: '700 12px Poppins, system-ui, sans-serif', padding: '3px 10px', borderRadius: '999px', background: 'rgba(4,10,28,0.8)', border: `1px solid ${color}`, whiteSpace: 'nowrap' });
+          v.labelDy = v.rad * 1.6 + 0.6; const lab = new CSS2DObject(div); lab.position.copy(v.pos).add(new THREE.Vector3(0, v.labelDy, 0)); scene.add(lab); v.label = lab;
+        };
+        type OB = { id: string; i: number; c: any; rB: number; shell: any };
+        const obs: OB[] = [];
+        const centerFor = (i: number, nB: number, rB: number) => {
+          const ang = (i / nB) * Math.PI * 2, dist = box.x * 1.14 + rB * 1.25 + 4;
+          return new THREE.Vector3(Math.cos(ang) * dist, (i % 2 ? -1 : 1) * box.y * 0.22, Math.sin(ang) * dist * 0.8);
+        };
+        const measureReach = () => { let reach = 0; for (const o of obs) reach = Math.max(reach, Math.hypot(o.c.x, o.c.z) + o.rB * 1.25 - box.x * 1.16); extraReach = obs.length ? reach + 1 : 0; };
+        // Cuando el cerebro propio crece (capas), los otros se corren hacia afuera con todo: fichas, membrana, tronco y conexiones.
+        const relocateBrains = () => {
+          for (const o of obs) {
+            const c2 = centerFor(o.i, obs.length, o.rB), d = c2.clone().sub(o.c); if (d.length() < 0.3) continue;
+            o.c.copy(c2); o.shell.position.copy(c2);
+            const keys = new Set<string>();
+            for (const [k, v] of n3) if (v.brain === o.id) { v.pos.add(d); placeAt(v); keys.add(k); }
+            const redo = edges.filter(e => keys.has(e.a) || keys.has(e.b)).map(e => ({ a: e.a, b: e.b, bridge: !!e.bridge, trunk: trunks.includes(e) }));
+            for (const e of edges.filter(e => keys.has(e.a) || keys.has(e.b))) removeEdge(e);
+            for (let j = trunks.length - 1; j >= 0; j--) if (!edges.includes(trunks[j])) trunks.splice(j, 1);
+            for (const r of redo) { const e = addEdge(r.a, r.b, r.bridge); if (e && r.trunk) trunks.push(e); }
+          }
+          for (const t of trunkTubes.splice(0)) { scene.remove(t); t.geometry.dispose(); t.material.dispose(); }
+          for (const e of trunks) tube(e, 0.1, 0.4, trunkTubes);
+          measureReach();
+        };
+        relocateRef = relocateBrains;
+        const loadOtherBrains = async () => {
+          let data: any;
+          try { const r = await fetch('/api/admin/brains-graph', { cache: 'no-store' }); if (!r.ok) return; data = await r.json(); } catch { return; }
+          const brains = (data?.brains || []).filter((b: any) => b?.nodes?.length);
+          if (disposed || !brains.length) return;
+          const mainCore = [...n3.values()].find(v => !v.brain && v.n.type === 'core');
+          brains.forEach((b: any, i: number) => {
+            const count = b.nodes.length, rB = 3.6 + Math.sqrt(count) * 0.62, color = BRAIN_COLORS[i % BRAIN_COLORS.length];
+            // Uno solo va a la derecha; varios se reparten alrededor (el giro los va mostrando).
+            const c = centerFor(i, brains.length, rB);
+            const mm = membraneMat.clone(); mm.uniforms.color.value = new THREE.Color(color); mm.uniforms.strength.value = 0.3;
+            const sh = new THREE.Mesh(memGeo, mm); sh.scale.set(rB * 1.2, rB, rB * 1.05); sh.position.copy(c); scene.add(sh);
+            obs.push({ id: b.brainId, i, c: c.clone(), rB, shell: sh });
+            const key = (id: string) => `${b.brainId}::${id}`;
+            const deg2 = new Map<string, number>();
+            for (const l of b.links) { deg2.set(l.source, (deg2.get(l.source) || 0) + 1); deg2.set(l.target, (deg2.get(l.target) || 0) + 1); }
+            const core = b.nodes.find((n: any) => n.type === 'core'), rest = b.nodes.filter((n: any) => n !== core);
+            const colorCss = '#' + new THREE.Color(color).getHexString();
+            if (core) { const v = addNode({ ...core, x: 0, y: 0, radius: 30 } as NodeData, c.clone(), 1.5, 0, b.brainId, key(core.id)); brainLabel(v, `${L('Cerebro de', 'Brain of')} ${b.owner} · ${L('solo lectura', 'read only')}`, colorCss); }
+            // El resto en una cáscara pareja alrededor de su centro (espiral de Fibonacci).
+            rest.forEach((n: any, j: number) => {
+              const t = (j + 0.5) / rest.length, inc = Math.acos(1 - 2 * t), az = Math.PI * (1 + Math.sqrt(5)) * j, rr = rB * (0.5 + 0.4 * rnd());
+              const p = new THREE.Vector3(Math.sin(inc) * Math.cos(az) * rr * 1.15, Math.cos(inc) * rr * 0.9, Math.sin(inc) * Math.sin(az) * rr).add(c);
+              const rad = Math.max(0.55, Math.min(1.2, 0.5 + Math.sqrt(deg2.get(n.id) || 0) * 0.16));
+              addNode({ ...n, x: 0, y: 0, radius: rad * 24 } as NodeData, p, rad, 0, b.brainId, key(n.id));
+              if (!NO_BRIDGE.has(n.type)) otherBrainNodes.push({ key: key(n.id), name: normName(n.title) });
+            });
+            for (const l of b.links) addEdge(key(l.source), key(l.target));
+            // Tronco: del centro propio al centro de ese cerebro, grueso y siempre a la vista.
+            if (mainCore && core) { const e = addEdge(mainCore.n.id, key(core.id), true); if (e) { trunks.push(e); tube(e, 0.1, 0.4, trunkTubes); } }
+          });
+          linkBridges();
+          measureReach();
+          if (!insideId) refit(1400);
+          window.setTimeout(() => { for (const v of n3.values()) if (v.brain) repaintOne(v); }, 1500);
+        };
+
         // ---- Cuadro a cuadro ----
-        let raf = 0, last = performance.now(), lastAmbient = 0;
+        let raf = 0, last = performance.now(), lastAmbient = 0, lastTrunk = 0;
         const tick = (now: number) => {
           const dt = Math.min(64, now - last); last = now;
           for (let i = pulses.length - 1; i >= 0; i--) {
@@ -457,7 +672,7 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
           for (const e of edges) {
             const mine = !!insideId && (e.a === insideId || e.b === insideId);
             const near = focus && (ring1.has(e.a) || ring1.has(e.b));
-            const floor = mine ? 0.6 : near ? 0.32 : focus ? 0.06 : 0.2; // desde adentro, sus conexiones se ven como rayos
+            const floor = mine ? 0.6 : e.bridge ? 0.4 : near ? 0.32 : focus ? 0.06 : 0.2; // desde adentro, sus conexiones se ven como rayos
             if (e.line.material.opacity > floor) e.line.material.opacity = Math.max(floor, e.line.material.opacity - dt * 0.0007); // tras un pulso, la raya queda encendida un momento else e.line.material.opacity = floor;
           }
           if (fly) {
@@ -500,7 +715,8 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
           for (const v of n3.values()) {
             v.flash *= k;
             const breathe = reduce ? 0 : Math.sin(time * 1.4 + v.pos.x * 0.7) * 0.03;
-            const sc = v.rad * (1 + breathe + v.flash * 0.25);
+            const pop = v.born ? Math.min(1, (now - v.born) / 700) : 1;
+            const sc = v.rad * (1 + breathe + v.flash * 0.25) * Math.max(0.001, 1 - Math.pow(1 - pop, 3));
             v.mesh.scale.setScalar(sc); v.face.scale.setScalar(sc * 1.9);
             const id = v.n.id, inRing = ring1.has(id) || id === insideId, inFar = ring2.has(id);
             const base = focus ? (inRing ? 0.3 : inFar ? 0.24 : 0.05) : 0.18;
@@ -510,6 +726,7 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
             v.face.material.opacity = focus && !inRing && !inFar ? 0.3 + 0.7 * v.flash : 1;
             v.mesh.material.emissiveIntensity = 0.1 + 0.9 * v.flash;
           }
+          if (!reduce && trunks.length && now - lastTrunk > 2300) { lastTrunk = now; const e = trunks[Math.floor(Math.random() * trunks.length)]; shoot(e, Math.random() < 0.6 ? e.a : e.b, 2, 0.95, 0.55); }
           if (!reduce && now - lastAmbient > 1600 && pulses.length < 10 && nodes.length) {
             // Desde adentro, la esfera en la que se está dispara más seguido: se ven los impulsos salir hacia sus vecinas.
             lastAmbient = now; const n = insideId && Math.random() < 0.6 ? n3.get(insideId)!.n : nodes[Math.floor(Math.random() * Math.min(nodes.length, 60))];
@@ -521,6 +738,7 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         };
         raf = requestAnimationFrame(tick);
         setState('listo');
+        void loadOtherBrains();
         if (selectedId) window.setTimeout(() => fire(selectedId, 0, null, 1), 400);
 
         cleanup = () => {
@@ -551,6 +769,17 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
           ? L(`Estás dentro de ${inside.name} · arrastra para mirar · rueda o pellizco para alejarte · toca otra esfera para saltar`, `You are inside ${inside.name} · drag to look · wheel or pinch to back away · tap another sphere to jump`)
           : L('Arrastra para girar · rueda o pellizco para acercar · toca una esfera · doble toque para entrar', 'Drag to rotate · wheel or pinch to zoom · tap a sphere · double-tap to go inside')}
       </div>
+      {otherCard && (
+        <div className="absolute top-14 right-3 w-[min(360px,calc(100vw-24px))] max-h-[60vh] overflow-auto rounded-2xl border border-violet-400/60 bg-gray-950/95 p-4 shadow-2xl z-10">
+          <div className="flex items-start justify-between gap-2">
+            <div className="text-[10px] uppercase tracking-wider text-violet-300 font-semibold">{otherCard.owner ? `${L('Cerebro de', 'Brain of')} ${otherCard.owner}` : L('Otro cerebro', 'Another brain')} · {L('solo lectura', 'read only')}</div>
+            <button type="button" onClick={() => setOtherCard(null)} aria-label={L('Cerrar', 'Close')} className="text-gray-400 hover:text-white text-lg leading-none">×</button>
+          </div>
+          <div className="mt-1 text-sm font-bold text-white">{otherCard.title}</div>
+          {otherCard.type && <div className="text-[11px] text-gray-400">{otherCard.type}</div>}
+          <div className="mt-2">{otherCard.loading ? <div className="text-xs text-gray-400">{L('Abriendo…', 'Opening…')}</div> : renderFormattedBody(otherCard.body || '', () => {})}</div>
+        </div>
+      )}
       {/* Volver al mapa 2D: siempre arriba a la izquierda (también con la tecla Esc). */}
       <button type="button" onClick={() => (inside ? exitRef.current() : onClose())} className="absolute top-3 left-3 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold shadow-2xl flex items-center gap-1.5">
         <span aria-hidden="true">←</span>{inside ? L(`Salir de ${inside.name}`, `Leave ${inside.name}`) : L('Volver al mapa 2D', 'Back to the 2D map')}
@@ -561,8 +790,18 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
           {L('Encuadrar', 'Fit')}
         </button>
       )}
+      {!inside && state === 'listo' && layerInfo && layerInfo.total > 0 && (
+        <div className="absolute bottom-4 left-3 flex items-center gap-1.5 rounded-xl bg-gray-900/85 border border-sky-700 p-1 shadow-2xl">
+          <button type="button" onClick={() => removeLayerRef.current()} disabled={!layerInfo.shown} title={L('Cerrar la última capa', 'Close the last layer')} className="w-8 h-8 rounded-lg text-sky-100 text-base font-bold hover:bg-gray-800 disabled:opacity-30 disabled:hover:bg-transparent">−</button>
+          <div className="px-1 text-center leading-tight min-w-[84px]">
+            <div className="text-[11px] font-semibold text-sky-100">{L(`Capa ${layerInfo.shown} de ${layerInfo.total}`, `Layer ${layerInfo.shown} of ${layerInfo.total}`)}</div>
+            <div className="text-[10px] text-sky-300/80">{layerInfo.full ? L(`${layerInfo.count} fichas · tope`, `${layerInfo.count} notes · max`) : layerInfo.loose ? L(`${layerInfo.count} fichas · con sueltas`, `${layerInfo.count} notes · with loose`) : L(`${layerInfo.count} fichas`, `${layerInfo.count} notes`)}</div>
+          </div>
+          <button type="button" onClick={() => addLayerRef.current()} disabled={layerInfo.shown >= layerInfo.total || layerInfo.full} title={L('Abrir una capa más', 'Open one more layer')} className="w-8 h-8 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-base font-bold disabled:opacity-30 disabled:hover:bg-sky-600">+</button>
+        </div>
+      )}
       {!inside && tapped && state === 'listo' && (
-        <button type="button" onClick={() => enterRef.current(tapped.id)} className="absolute bottom-4 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white text-sm font-semibold shadow-2xl">
+        <button type="button" onClick={() => enterRef.current(tapped.id)} className="absolute bottom-[68px] sm:bottom-4 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white text-sm font-semibold shadow-2xl">
           {L(`Entrar en ${tapped.name}`, `Go inside ${tapped.name}`)}
         </button>
       )}

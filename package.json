@@ -59,6 +59,7 @@
     "test:ruido": "tsx scripts/test-ruido.ts",
     "test:idioma": "tsx scripts/test-idioma.ts",
     "test:conexion": "tsx scripts/test-conexion.ts",
+    "test:otros-cerebros": "tsx scripts/test-otros-cerebros.ts",
     "test:store-check": "tsx scripts/test-store-check.ts",
     "test:rescate": "tsx scripts/test-rescate.ts",
     "test:panel": "tsx scripts/test-panel.ts",

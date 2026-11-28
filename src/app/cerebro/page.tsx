@@ -1655,7 +1655,7 @@ export default function CerebroPage() {
             </button>
           )}
           {show3D && (
-            <Cerebro3D getNodes={() => nodesRef.current} getLinks={() => linksRef.current} onSelect={(n) => pushToStackedDeck(n)} onClose={() => setShow3D(false)} selectedId={selectedNodeIdRef.current} L={(es: string, en: string) => (lang === 'en' ? en : es)} />
+            <Cerebro3D getNodes={() => nodesRef.current} getLinks={() => linksRef.current} getAll={() => fullGraphRef.current as any} onSelect={(n) => pushToStackedDeck(n)} onClose={() => setShow3D(false)} selectedId={selectedNodeIdRef.current} L={(es: string, en: string) => (lang === 'en' ? en : es)} />
           )}
 
           {/* Bottom-Right Quick Controls: Unpin All + Centrar (P5/P6) */}
