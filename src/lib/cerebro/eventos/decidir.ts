@@ -10,7 +10,13 @@ import { configuredProvider, type DecisionProvider, type Question, type Answer }
 import type { Piezas, Entidad } from './piezas';
 
 /** Umbrales: debajo de esto, la puerta queda cerrada (o se pregunta). Se ajustan con el banco de casos. */
-export const UMBRAL = { ruta: 0.55, tema: 0.45, papel: 0.6, dato: 0.7, estado: 0.6, compromiso: 0.6, cifra: 0.85, identidad: 0.7, nueva: 0.6 };
+export const UMBRAL = { ruta: 0.55, tema: 0.45, papel: 0.6, dato: 0.7, estado: 0.6, compromiso: 0.5, cifra: 0.85, identidad: 0.7, nueva: 0.6 };
+/** Orden de las candidatas a tema: primero la cuenta (empresa), después mercado, marca y proyecto; las personas solo si no hay nada más. */
+const RANK_TEMA: Record<string, number> = { distributor: 9, customer: 9, organization: 8, client_group: 8, operator: 8, supplier: 8, market: 7, brand: 6, project: 6, department: 4, routine: 3 };
+export function candidatasTema(ents: Entidad[]): Entidad[] {
+  const no = ents.filter(e => e.type !== 'person').sort((a, b) => (RANK_TEMA[b.type] || 1) - (RANK_TEMA[a.type] || 1));
+  return (no.length ? no : ents).slice(0, 8);
+}
 export type Papel = 'participo' | 'mencionado' | 'no_aplica';
 export interface Decisiones {
   tipo: { valor: string; seguridad: number } | null;
@@ -59,12 +65,12 @@ export function preguntas(p: Piezas, opts: { leer: boolean; tareas: TareaCandida
   const qs: { id: string; q: Question }[] = [];
   const tipos = opts.leer ? Object.fromEntries(Object.entries(TIPOS).filter(([k]) => k !== 'orden')) : TIPOS;
   qs.push({ id: 'tipo', q: { type: 'choice', instructions: 'What is "text" mainly? (a report of something that happened, or an instruction to change the records)', criteria: tipos } });
-  // Tema: primero cuentas, mercados, marcas y proyectos; las personas al final.
-  const cands = [...p.entidades.filter(e => e.type !== 'person'), ...p.entidades.filter(e => e.type === 'person')].slice(0, 8);
+  // Tema: entre cuentas, mercados, marcas y proyectos; una persona solo si no hay nada más.
+  const cands = candidatasTema(p.entidades);
   if (cands.length) qs.push({ id: 'tema', q: { type: 'choice', instructions: 'Which record is the main subject of "text": the account, market, brand, project or person it is mostly about?', criteria: { ...Object.fromEntries(cands.map((e, i) => [`t${i}`, label(e)])), ninguno: 'None of these records is the main subject' } } });
   qs.push({ id: 'sensible', q: { type: 'choice', instructions: 'How sensitive is what "text" says?', criteria: { abierta: 'Normal business information the company can see', privada: 'Personal or sensitive information only its owner should see in full', confidencial: 'Highly confidential: salaries, health, legal disputes, terminations or secrets' } } });
   p.entidades.forEach((e, i) => {
-    qs.push({ id: `e${i}p`, q: { type: 'choice', instructions: `In "text", what is the role of ${label(e)}?`, criteria: { participo: `${e.title} took part: sent, received, attended, decided or acted in what happened`, mencionado: `${e.title} is only mentioned or referred to`, no_aplica: `The text is not really about ${e.title} (a false match of a word)` } } });
+    if (e.via !== 'sobre') qs.push({ id: `e${i}p`, q: { type: 'choice', instructions: `In "text", what is the role of ${label(e)}?`, criteria: { participo: `${e.title} took part: sent, received, attended, decided or acted in what happened`, mencionado: `${e.title} is only mentioned or referred to`, no_aplica: `The text is not really about ${e.title} (a false match of a word)` } } });
     if (e.type === 'person') qs.push({ id: `e${i}d`, q: { type: 'noul', instructions: `"text" gives new contact or role data about ${e.title} (an email address, phone number, job title or company) that is worth saving on their record.` } });
     qs.push({ id: `e${i}s`, q: { type: 'noul', instructions: `What happened changes the current situation of ${label(e)} (its status, stage, next step or a key number), not just a minor detail.` } });
   });
@@ -92,7 +98,7 @@ export async function decidir(p: Piezas, ctx: { texto: string; leer: boolean; ho
     if ('e' in x) { fallas.push(x.e); if (x.i === 0) return null; continue; } // sin la primera tanda (qué es y de qué trata) no hay evento
     Object.assign(answers, x.r.answers); ms = Math.max(ms, x.r.ms);
   }
-  const cands = [...p.entidades.filter(e => e.type !== 'person'), ...p.entidades.filter(e => e.type === 'person')].slice(0, 8);
+  const cands = candidatasTema(p.entidades);
   const t = choiceOf(answers.tema);
   const out: Decisiones = {
     tipo: choiceOf(answers.tipo), tema: t && t.valor !== 'ninguno' && cands[Number(t.valor.slice(1))] ? { id: cands[Number(t.valor.slice(1))].id, seguridad: t.seguridad } : null,

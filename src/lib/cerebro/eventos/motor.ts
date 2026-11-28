@@ -8,7 +8,7 @@
  * Si Jev no está, si no se reconoce ninguna ficha o si el motor está apagado en Ajustes, devuelve «orden» y todo sigue como hoy.
  */
 import { desarmar, empresaDeDominio, fechas as fechasDe, type Sobre, type Piezas, type Entidad } from './piezas';
-import { decidir, UMBRAL, type Decisiones, type TareaCandidata } from './decidir';
+import { decidir, UMBRAL, candidatasTema, type Decisiones, type TareaCandidata } from './decidir';
 import { escribir, type Encargo } from './escribir';
 import { nuevoIdEvento, type Evento } from './evento';
 import { validateOp, describeOp, type Op } from '../ops';
@@ -62,11 +62,12 @@ export async function motorEventos(input: {
   for (const d of p.desconocidas) supuso.push(tr(`«${d}» no tiene ficha: quedó solo en el resumen.`, `“${d}” has no record: it stays only in the summary.`));
   // Papel de cada ficha: participó (recibe su línea), mencionada (solo queda enlazada en el evento), o no aplica.
   const all = [...p.entidades, ...extra];
-  const papel = (e: Entidad) => { const r = dec.papeles[e.id]; if (!r) return extra.includes(e) ? 'participo' : 'mencionado'; if (r.papel === 'participo' && r.seguridad >= UMBRAL.papel) return 'participo'; if (r.papel === 'no_aplica' && r.seguridad >= UMBRAL.papel) return 'no_aplica'; return 'mencionado'; };
+  const papel = (e: Entidad) => { if (e.via === 'sobre') return 'participo'; // está en De / Para / CC (o es su empresa): participó, lo dice el correo
+    const r = dec.papeles[e.id]; if (!r) return extra.includes(e) ? 'participo' : 'mencionado'; if (r.papel === 'participo' && r.seguridad >= UMBRAL.papel) return 'participo'; if (r.papel === 'no_aplica' && r.seguridad >= UMBRAL.papel) return 'no_aplica'; return 'mencionado'; };
   const vivos = all.filter(e => papel(e) !== 'no_aplica');
   // Tema: el que dijo Jev; si dudó, la primera cuenta o empresa que participó; si no, la primera ficha que participó.
   let tema = dec.tema && dec.tema.seguridad >= UMBRAL.tema ? vivos.find(e => e.id === dec.tema!.id) : undefined;
-  if (!tema) tema = vivos.find(e => e.type !== 'person' && papel(e) === 'participo') || vivos.find(e => papel(e) === 'participo') || vivos[0];
+  if (!tema) tema = candidatasTema(vivos.filter(e => papel(e) === 'participo'))[0] || candidatasTema(vivos)[0];
   if (!tema) return { ruta: 'nada', motivo: tr('ninguna ficha reconocida aplica', 'no recognized note applies') };
   const participantes = vivos.filter(e => e.id !== tema!.id && papel(e) === 'participo');
   const mencionados = vivos.filter(e => e.id !== tema!.id && papel(e) === 'mencionado');
@@ -107,7 +108,7 @@ export async function motorEventos(input: {
   for (const e of participantes) {
     if (!esc.lineas[e.id]) continue;
     push({ name: 'registrar_novedad', args: { ficha: e.id, resumen: esc.lineas[e.id], fecha, tipo: TIPO_NOVEDAD[tipo] || 'nota', fuente, ...(esc.estados[e.id] ? { estado_actual: esc.estados[e.id] } : {}), ...correoArgs } },
-      tr(`participó ${pct(dec.papeles[e.id]?.seguridad)}`, `took part ${pct(dec.papeles[e.id]?.seguridad)}`));
+      e.via === 'sobre' ? tr('en el correo (De, Para o CC)', 'on the email (From, To or CC)') : tr(`participó ${pct(dec.papeles[e.id]?.seguridad)}`, `took part ${pct(dec.papeles[e.id]?.seguridad)}`));
   }
   // Datos nuevos: los del modelo que aparecen en el texto, y el correo de la cabecera si la ficha no tiene ninguno.
   const nodes = new Map<string, any>((loadBrainGraph().allNodes || []).map((n: any) => [n.id, n]));

@@ -112,7 +112,7 @@ Regards, Jenna`;
     t('1j la tarea del forecast, con su fecha', r.ops.some((o: any) => o.name === 'crear_tarea' && o.args.vence === FUT && /forecast/i.test(o.args.titulo)), planTxt);
     t('1k el estado actual de Morgan Williams cambia (Jev dijo que sí)', r.ops.some((o: any) => o.name === 'registrar_novedad' && o.args.ficha === 'dist-morgan-williams' && o.args.estado_actual), '');
     t('1l la respuesta trae el resumen del evento con lo que decidió Jev', r.evento?.tema === 'Morgan Williams (Canada)' || /Morgan Williams/.test(String(r.evento?.tema)), JSON.stringify(r.evento));
-    t('1m cada acción dice lo que decidió Jev', (r.evento?.acciones || []).some((a: any) => /participó 85 %/.test(a.jev || '')), JSON.stringify(r.evento?.acciones));
+    t('1m cada acción dice por qué: lo que decidió Jev o que venía en el correo', (r.evento?.acciones || []).some((a: any) => /en el correo/.test(a.jev || '')) && (r.evento?.acciones || []).some((a: any) => /tema principal 90 %/.test(a.jev || '')), JSON.stringify(r.evento?.acciones));
     // Evento y memoria del día
     const evs = Ev.leerEventos(vault);
     t('2a el evento quedó guardado una vez, con el cambio para deshacer', evs.length === 1 && !!evs[0].changeId && evs[0].acciones.every(a => a.estado === 'hecho'), JSON.stringify(evs.map(e => e.acciones.map(a => a.estado))));
@@ -120,7 +120,7 @@ Regards, Jenna`;
     t('2c el evento guarda el hilo y el archivo', evs[0].correo?.asunto === 'Annex C volumes 2027' && evs[0].archivos[0]?.tipo === 'drive', '');
     const dia = path.join(vault, '00-Working-Memory', `Memoria del dia ${evs[0].at.slice(0, 10)}.md`);
     t('2d la memoria del día existe y es privada', fs.existsSync(dia) && /visibility: private/.test(fs.readFileSync(dia, 'utf8')), '');
-    t('2e la memoria del día lista cada acción con su estado y lo de Jev', /\[x\].*Morgan Williams.*hecho/.test(fs.readFileSync(dia, 'utf8')) && /Jev: participó/.test(fs.readFileSync(dia, 'utf8')), fs.existsSync(dia) ? fs.readFileSync(dia, 'utf8').slice(0, 800) : 'no existe');
+    t('2e la memoria del día lista cada acción con su estado y lo de Jev', /\[x\].*Morgan Williams.*hecho/.test(fs.readFileSync(dia, 'utf8')) && /Jev: en el correo/.test(fs.readFileSync(dia, 'utf8')) && /Jev: tema principal/.test(fs.readFileSync(dia, 'utf8')), fs.existsSync(dia) ? fs.readFileSync(dia, 'utf8').slice(0, 800) : 'no existe');
     t('2f la consulta encuentra el evento desde Jenna y desde Clint (mencionado)', Ev.eventosDe(vault, ['person-jenna-hector']).length === 1 && Ev.eventosDe(vault, ['person-clint-villafana']).length === 1);
     const { dossier } = await import('../src/lib/brainLens');
     const dz: any = dossier({ q: 'Morgan Williams', size: 'normal' });

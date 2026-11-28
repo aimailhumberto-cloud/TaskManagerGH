@@ -31,9 +31,15 @@ const isCatalog = (t: string) => SKIP_TYPES.has(t) || /^catalog|listing$/.test(t
 const COMPANY_TYPES = new Set(['distributor', 'customer', 'organization', 'company', 'client_group', 'operator', 'supplier']);
 const domainOf = (e: unknown) => { const m = /@([a-z0-9.-]+\.[a-z]{2,})\s*$/i.exec(String(e || '').trim()); return m ? m[1].toLowerCase() : ''; };
 const linkId = (v: unknown) => String(v || '').replace(/^\[\[|\]\]$/g, '').split('|')[0].trim();
+/** Una ficha por su id, por su título o por su nombre de archivo («[[Distributor - SanCas Belize]]» también vale). */
+function refIndex(all: any[]): Map<string, any> {
+  const m = new Map<string, any>(); const k = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  for (const n of all) { for (const key of [n.id, titleOf(n.title), String(n.filePath || '').split(/[\\/]/).pop()?.replace(/\.md$/i, '') || '']) if (key && !m.has(k(key))) m.set(k(key), n); }
+  return { get: (ref: unknown) => { const r = linkId(ref); return r ? m.get(k(r)) || m.get(k(r.replace(/^[A-Za-z]+ - /, ''))) : undefined; } } as any;
+}
 /** Dominio de correo → empresa: por los correos o la web de la empresa, o por la empresa de las personas que usan ese dominio. */
 function companyByDomain(): Map<string, any> {
-  const all = loadBrainGraph().allNodes || []; const byId = new Map<string, any>(all.map((n: any) => [n.id, n])); const m = new Map<string, any>();
+  const all = loadBrainGraph().allNodes || []; const byRef = refIndex(all); const m = new Map<string, any>();
   // El dominio de la propia compañía (smjaleel.com) no es «una empresa del correo»: lo usan todos los de adentro.
   const core = all.find((n: any) => n.type === 'core'); const coreWords = words(titleOf(core?.title || '')).filter(w => w.length >= 5);
   const internal = (d: string) => coreWords.some(w => d.replace(/[^a-z]/g, '').includes(w)) || [core?.frontmatter?.website, core?.frontmatter?.email_primary].some(x => String(x || '').toLowerCase().includes(d));
@@ -45,7 +51,7 @@ function companyByDomain(): Map<string, any> {
   }
   for (const n of all) {
     if (n.type !== 'person') continue; const d = domainOf(n.frontmatter?.email_primary); if (!d || GENERIC.has(d) || internal(d) || m.has(d)) continue;
-    const org = byId.get(linkId(n.frontmatter?.organization)); if (org && COMPANY_TYPES.has(org.type)) m.set(d, org);
+    const org = byRef.get(n.frontmatter?.organization); if (org && COMPANY_TYPES.has(org.type)) m.set(d, org);
   }
   return m;
 }
@@ -110,7 +116,7 @@ export function fechas(text: string, hoy: string): Fecha[] {
     for (const m of frase.matchAll(/\b(20\d\d)-(\d{2})-(\d{2})\b/g)) if (valid(+m[1], +m[2], +m[3])) push(iso(+m[1], +m[2], +m[3]), frase);
     for (const m of p.matchAll(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/g)) { const d = +m[1], mo = +m[2]; const y = m[3] ? (m[3].length === 2 ? 2000 + +m[3] : +m[3]) : yearFor(hoy, mo, d); if (mo <= 12 && valid(y, mo, d)) push(iso(y, mo, d), frase); }
     const MON = Object.keys(MES).sort((a, b) => b.length - a.length).join('|');
-    for (const m of p.matchAll(new RegExp(`\\b(\\d{1,2})\\s*(?:de\\s+)?(${MON})\\.?(?:\\s*(?:de|del|,)?\\s*(20\\d\\d))?\\b`, 'g'))) { const d = +m[1], mo = MES[m[2]]; const y = m[3] ? +m[3] : yearFor(hoy, mo, d); if (valid(y, mo, d)) push(iso(y, mo, d), frase); }
+    for (const m of p.matchAll(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s*(?:de\\s+|of\\s+)?(${MON})\\.?(?:\\s*(?:de|del|,)?\\s*(20\\d\\d))?\\b`, 'g'))) { const d = +m[1], mo = MES[m[2]]; const y = m[3] ? +m[3] : yearFor(hoy, mo, d); if (valid(y, mo, d)) push(iso(y, mo, d), frase); }
     for (const m of p.matchAll(new RegExp(`\\b(${MON})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(20\\d\\d))?\\b`, 'g'))) { const mo = MES[m[1]], d = +m[2]; const y = m[3] ? +m[3] : yearFor(hoy, mo, d); if (valid(y, mo, d)) push(iso(y, mo, d), frase); }
     if (/\bpasado manana\b|\bday after tomorrow\b/.test(p)) push(addDays(hoy, 2), frase);
     else if (/\bmanana\b(?! en la)|\btomorrow\b/.test(p) && !/\bde la manana\b|\bpor la manana\b/.test(p)) push(addDays(hoy, 1), frase);
@@ -205,6 +211,12 @@ export function desarmar(text: string, opts: { hoy: string; sobre?: Sobre }): Pi
   }
   // 2) Personas nombradas sin duda (nombre completo o nombre de pila único).
   for (const p of peopleMentioned(t)) add(byId.get(p.id), 'persona');
+  // 2b) La empresa de cada persona reconocida (si no es la propia compañía): la de quien va en la cabecera, como participante; la de los demás, para que Jev decida.
+  const refs = refIndex(loadBrainGraph().allNodes || []);
+  for (const e of [...ents]) {
+    if (e.type !== 'person') continue; const org = refs.get(byId.get(e.id)?.frontmatter?.organization);
+    if (org && COMPANY_TYPES.has(org.type)) add(org, e.via === 'sobre' ? 'sobre' : 'nombre');
+  }
   // 3) Empresas, mercados, marcas, proyectos: por tramos, para que un correo largo no se quede con las 4 primeras.
   const chunks = t.length > 400 ? oraciones(t).slice(0, 60) : [t];
   for (const c of chunks) { try { for (const n of resolveEntities(c.slice(0, 600))) add(n, 'nombre'); } catch {} if (ents.length >= MAX_ENT) break; }
@@ -216,7 +228,7 @@ export function desarmar(text: string, opts: { hoy: string; sobre?: Sobre }): Pi
   const known = new Set(nuevas.filter(n => byDomain.has(n.dominio)).map(n => n.correo));
   for (const n of nuevas) if (!known.has(n.correo) && !desconocidasExtra.includes(n.nombre)) desconocidasExtra.push(n.nombre);
   const fs_ = fechas(t, opts.hoy);
-  const VERB = /\b(enviar|envi[aeo]|mandar|mand[aeo]|revisar|revis[aeo]|confirmar|confirm[aeo]|llamar|llam[aeo]|reuni[rn]|reunión|reunion|entregar|entreg[aeo]|pagar|despachar|despach[aeo]|cerrar|preparar|prepar[aeo]|responder|respond[aeo]|visitar|visita|seguimiento|send|review|confirm|call|meet|meeting|deliver|ship|pay|follow up|prepare|reply|visit|deadline|vence|due)\b/i;
+  const VERB = /\b(esperamos|nos vemos|cita|visitamos|almuerzo|oficinas|webinar|teams|zoom|see you|meet you|enviar|envi[aeo]|mandar|mand[aeo]|revisar|revis[aeo]|confirmar|confirm[aeo]|llamar|llam[aeo]|reuni[rn]|reunión|reunion|entregar|entreg[aeo]|pagar|despachar|despach[aeo]|cerrar|preparar|prepar[aeo]|responder|respond[aeo]|visitar|visita|seguimiento|send|review|confirm|call|meet|meeting|deliver|ship|pay|follow up|prepare|reply|visit|deadline|vence|due)\b/i;
   const compromisos: Compromiso[] = [];
   for (const f of fs_) if (f.iso >= opts.hoy && VERB.test(f.frase) && compromisos.length < 6 && !compromisos.some(c => c.frase === f.frase)) compromisos.push({ frase: f.frase, fecha: f });
   return { correo, entidades: ents, ambiguas, desconocidas: [...desconocidas.filter(d => !nuevas.some(n => words(n.nombre).includes(words(d)[0]))), ...desconocidasExtra].slice(0, 8), nuevas: nuevas.filter(n => known.has(n.correo)).slice(0, 6), fechas: fs_, compromisos, cifras: cifras(t), enlaces: enlaces(t, opts.sobre) };

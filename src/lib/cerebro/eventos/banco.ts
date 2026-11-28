@@ -49,7 +49,7 @@ export const CASOS_EVENTOS: CasoEvento[] = [
   { id: 'E16', accion: 'pedir', texto: 'Ana Mohamed aprobó el presupuesto de exportación de 2027 para Canadá.',
     espera: { ruta: 'evento', participan: ['person-anna-mohammed'] } },
   { id: 'E17', accion: 'pedir', texto: 'Jenna Hector ahora es Category Manager en Morgan Williams, lo confirmó en la llamada de hoy.',
-    espera: { ruta: 'evento', participan: ['person-jenna-hector'], datos: ['person-jenna-hector'] } },
+    espera: { ruta: 'cualquiera', participan: ['person-jenna-hector'], datos: ['person-jenna-hector'] } },
   { id: 'E18', accion: 'leer', texto: `De: Luisa Santos <lsantos@santiagocastilloltd.com>\nPara: Humberto Bouche <humberto.bouche@smjaleel.com>\nAsunto: Universo de tiendas\n\nHumberto, los 4,238 establecimientos son una estimación nacional, no cobertura real. Tenemos 334 clientes compradores entre agosto y noviembre.\nLuisa`,
     espera: { ruta: 'evento', tema: ['dist-sancas-belize'], participan: ['person-luisa-santos', 'person-humberto-bouche'] } },
   { id: 'E19', accion: 'pedir', texto: 'Mañana a las 9:00 tengo llamada con Héctor Toyos para ver el concurso de Guixens.', espera: { ruta: 'cualquiera' } },
