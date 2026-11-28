@@ -217,6 +217,10 @@ export function desarmar(text: string, opts: { hoy: string; sobre?: Sobre }): Pi
   }
   // 2) Personas nombradas sin duda (nombre completo o nombre de pila único).
   for (const p of peopleMentioned(t)) add(byId.get(p.id), 'persona');
+  // Nombre completo sin el trato («Miss Ana Mohamed» se nombra «Ana Mohamed») y por sus alias de dos o más palabras.
+  { const nt = ' ' + words(t).join(' ') + ' '; const HON = /^(dr|dra|doc|doctor|doctora|miss|ms|mrs|mr|mx|sr|sra|srta|sir|madam|prof|lic|ing|arq)$/;
+    for (const n of persons) { const al = Array.isArray(n.frontmatter?.aliases) ? n.frontmatter.aliases.map(String) : [];
+      for (const nm of [titleOf(n.title), ...al]) { const w = words(nm).filter((x, i) => !(i === 0 && HON.test(x))); if (w.length >= 2 && nt.includes(' ' + w.join(' ') + ' ')) { add(n, 'persona'); break; } } } }
   // 2b) La empresa de cada persona reconocida (si no es la propia compañía): la de quien va en la cabecera, como participante; la de los demás, para que Jev decida.
   const refs = refIndex(loadBrainGraph().allNodes || []);
   for (const e of [...ents]) {

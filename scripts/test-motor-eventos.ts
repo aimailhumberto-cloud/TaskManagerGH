@@ -166,6 +166,14 @@ Regards, Jenna`;
     const ap: any = await E.decidir(w.id, true);
     const evA = Ev.eventoDeCaso(vault, w.id);
     t('8b al aprobar, el evento lo marca hecho', !!ap.ok && !!evA && !evA.acciones.some(a => a.estado === 'espera'), JSON.stringify(evA?.acciones.map(a => a.estado)));
+    // ---------- 9. Reconocer personas: nombre completo sin el trato, alias; nunca por una palabra suelta ----------
+    fs.writeFileSync(path.join(vault, '01-Internal-Clients', 'Person - Ana Prueba.md'), ['---', 'id: person-ana-prueba', 'title: "Person: Miss Ana Prueba"', 'type: person', 'aliases: [Anna Pruebas]', '---', '# Miss Ana Prueba', ''].join('\n'));
+    const { desarmar } = await import('../src/lib/cerebro/eventos/piezas');
+    const ids = (t: string) => desarmar(t, { hoy }).entidades.map(e => e.id);
+    t('9a «Ana Prueba» es Miss Ana Prueba (sin el trato)', ids('Ana Prueba aprobó el presupuesto.').includes('person-ana-prueba'));
+    t('9b por su alias «Anna Pruebas»', ids('Anna Pruebas aprobó el presupuesto.').includes('person-ana-prueba'));
+    t('9c «Hector» suelto no es Jenna Hector', !ids('Hector dijo algo del forecast.').includes('person-jenna-hector'));
+    t('9d el dominio con el nombre de la empresa la reconoce', ids(['From: Fulano Nuevo <fn@morganwilliams.ca>', 'To: Humberto Bouche <hb@smjaleel.com>', '', 'hola'].join('\n')).includes('dist-morgan-williams'));
   } finally { globalThis.fetch = real; process.chdir(REPO); }
   console.log(`\n${ok} bien, ${bad} mal`); if (bad) process.exit(1);
 }
