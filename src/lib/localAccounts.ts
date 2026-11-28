@@ -18,6 +18,8 @@ export interface LocalAccount {
   id: string; email: string; name: string; role: LocalRole; isActive: boolean;
   salt: string; hash: string; mustChange: boolean;
   createdAt: string; createdBy: string; lastLoginAt?: string; passwordChangedAt?: string;
+  /** Equipos de la persona (Comercial, Operaciones…), para compartir fichas con un equipo. */
+  teams?: string[];
 }
 export type PublicAccount = Omit<LocalAccount, 'salt' | 'hash'>;
 export class AccountError extends Error { constructor(message: string, public status = 400) { super(message); } }
@@ -91,7 +93,17 @@ export function authenticateLocal(email: string, password: string): PublicAccoun
   return strip(acc);
 }
 
-export function updateAccount(id: string, patch: { isActive?: boolean; role?: string; name?: string; newPassword?: string; mustChange?: boolean }, actor: { id: string; role: string }): PublicAccount {
+/** Equipos limpios: sin repetir (sin importar mayúsculas ni acentos), de 2 a 30 caracteres, hasta 8. */
+export function cleanTeams(v: unknown): string[] {
+  const list = (Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : []).map(x => String(x).replace(/\s+/g, ' ').trim()).filter(x => x.length >= 2 && x.length <= 30);
+  const seen = new Set<string>(); const out: string[] = [];
+  for (const t of list) { const k = t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(); if (!seen.has(k)) { seen.add(k); out.push(t); } }
+  return out.slice(0, 8);
+}
+/** Todos los equipos que existen hoy (los de las cuentas activas). */
+export const listTeams = (): string[] => cleanTeams(load().filter(a => a.isActive).flatMap(a => a.teams || []));
+
+export function updateAccount(id: string, patch: { isActive?: boolean; role?: string; name?: string; newPassword?: string; mustChange?: boolean; teams?: unknown }, actor: { id: string; role: string }): PublicAccount {
   const accounts = load();
   const acc = accounts.find(a => a.id === id);
   if (!acc) throw new AccountError(tr('Cuenta no encontrada.', 'Account not found.'), 404);
@@ -100,6 +112,7 @@ export function updateAccount(id: string, patch: { isActive?: boolean; role?: st
   const activeManagers = (list: LocalAccount[]) => list.filter(a => a.isActive && MANAGER_ROLES.includes(a.role)).length;
   if (patch.role !== undefined) { if (!(ROLES as readonly string[]).includes(patch.role)) throw new AccountError(tr('Rol no válido.', 'Invalid role.')); acc.role = patch.role as LocalRole; }
   if (patch.name !== undefined) { const n = patch.name.trim(); if (n.length < 2 || n.length > 120) throw new AccountError(tr('Nombre no válido.', 'Invalid name.')); acc.name = n; }
+  if (patch.teams !== undefined) acc.teams = cleanTeams(patch.teams);
   if (patch.isActive !== undefined) { if (id === actor.id && !patch.isActive) throw new AccountError(tr('No puedes desactivar tu propia cuenta.', 'You cannot deactivate your own account.')); acc.isActive = patch.isActive; }
   if (patch.newPassword !== undefined) {
     const bad = validatePassword(patch.newPassword); if (bad) throw new AccountError(bad);

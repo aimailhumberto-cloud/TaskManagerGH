@@ -8,7 +8,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   try {
     const { id } = await params;
     const b = await request.json();
-    const acc = updateAccount(id, { isActive: typeof b?.isActive === 'boolean' ? b.isActive : undefined, role: b?.role, name: b?.name, newPassword: b?.newPassword }, { id: g.actor.id, role: g.actor.role });
+    const acc = updateAccount(id, { isActive: typeof b?.isActive === 'boolean' ? b.isActive : undefined, role: b?.role, name: b?.name, newPassword: b?.newPassword, teams: b?.teams }, { id: g.actor.id, role: g.actor.role });
     return NextResponse.json({ account: acc });
   } catch (e) { return accountErrorResponse(e); }
 }

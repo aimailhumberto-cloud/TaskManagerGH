@@ -208,15 +208,17 @@ async function main() {
     const rD: any = await E.pedir({ text: textD });
     t('E9 el pedido real guarda lo cierto y deja esperando solo lo delicado, con su categoría', rD.status === 'pendiente' && rD.partial?.saved?.length === 1 && rD.esperaCat === 'delicado' && JSON.stringify(rD.waitCats) === '["delicado"]' && rD.decision?.accion === 'guardar_parcial', `${rD.status} ${JSON.stringify(rD.partial)} ${rD.esperaCat}`);
     t('E10 lo cierto quedó guardado y la ficha a borrar sigue ahí', JSON.stringify(fmOf(TOMAS)).includes('Revisó el correo de hoy') && fs.existsSync(path.join(vault, HUMBERTO)));
-    // Una categoría aflojable: cobertura (una hora que el plan no recoge)
-    cfg.llmPlan = [{ name: 'agendar', arguments: { titulo: 'ver second brain', fecha: '2026-11-20', con: ['person-tomas-casas'] } }];
-    const textG = 'Agenda una reunión con Tomás el 20 de noviembre a las 10:00 para ver el Second Brain.';
+    // Una categoría aflojable: cobertura (una hora que el plan no recoge). La fecha va siempre a futuro (si no, la prueba se vence).
+    const FUT = new Date(Date.now() + 30 * 864e5), FUT_ISO = FUT.toISOString().slice(0, 10);
+    const FUT_TXT = `${FUT.getUTCDate()} de ${['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'][FUT.getUTCMonth()]} de ${FUT.getUTCFullYear()}`;
+    cfg.llmPlan = [{ name: 'agendar', arguments: { titulo: 'ver second brain', fecha: FUT_ISO, con: ['person-tomas-casas'] } }];
+    const textG = `Agenda una reunión con Tomás el ${FUT_TXT} a las 10:00 para ver el Second Brain.`;
     Set_.saveSettings(vault, { politica: {} });
     const rG: any = await E.pedir({ text: textG });
     t('E11 con la política por defecto, un plan que no recoge la hora espera (categoría cobertura)', rG.status === 'pendiente' && rG.esperaCat === 'cobertura', `${rG.status} ${rG.esperaCat} ${rG.why}`);
     Set_.saveSettings(vault, { politica: { cobertura: 'avisar' } });
-    cfg.llmPlan = [{ name: 'agendar', arguments: { titulo: 'ver second brain dos', fecha: '2026-11-20', con: ['person-tomas-casas'] } }];
-    const rG2: any = await E.pedir({ text: 'Agenda otra reunión con Tomás el 20 de noviembre a las 10:00 para ver el Second Brain dos.' });
+    cfg.llmPlan = [{ name: 'agendar', arguments: { titulo: 'ver second brain dos', fecha: FUT_ISO, con: ['person-tomas-casas'] } }];
+    const rG2: any = await E.pedir({ text: `Agenda otra reunión con Tomás el ${FUT_TXT} a las 10:00 para ver el Second Brain dos.` });
     t('E12 con politica.cobertura = avisar, el mismo plan se guarda y el aviso queda a la vista', rG2.status === 'aplicado' && (rG2.obs?.avisos || []).some((x: string) => /Se guardó igual: en tus Ajustes este aviso no frena/.test(x)) && !(rG2.obs?.fuertes || []).length, `${rG2.status} ${JSON.stringify(rG2.obs?.avisos)}`);
     Set_.saveSettings(vault, { politica: { cobertura: 'esperar' } });
     // Los casos guardados alimentan el conteo

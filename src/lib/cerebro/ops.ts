@@ -13,6 +13,9 @@ import { recordUpdate } from '../recordUpdate';
 import { upsertEvent, deleteEvent, listEvents } from '../agenda';
 import { setKpi } from '../kpis';
 import { setVisibility } from '../sharing';
+import { normLevel, LEVEL_NAMES } from '../privacy';
+/** «con» de compartir: lista o texto separado por comas. */
+const shareList = (v: unknown): string[] => (Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : []).map(x => String(x).trim()).filter(Boolean).slice(0, 20);
 import { actorLabel } from '../actor';
 import type { ToolDef } from './ollama';
 import { tr, tw } from '../reqLang';
@@ -47,7 +50,7 @@ export const MENU: Record<string, Def> = {
   crear_ficha: { level: 'sola', desc: 'Crea una ficha nueva. Los tipos permitidos son los de la estructura vigente. Antes comprueba que no exista.', params: { tipo: 'tipo de ficha', nombre: 'nombre', campos: 'objeto con datos (opcional)', texto: 'descripción breve (opcional)', conectar_con: 'lista de {hacia, relacion} (opcional)', ...ORIGIN_PARAMS }, required: ['tipo', 'nombre'], creates: true },
   borrar_ficha: { level: 'aprobar', desc: 'Pide borrar una ficha. Siempre espera la aprobación de una persona.', params: { ficha: 'id de la ficha', motivo: 'por qué' }, required: ['ficha', 'motivo'], touches: a => [a.ficha] },
   marcar_verificado: { level: 'aprobar', desc: 'Pide marcar como verificada una ficha, o solo algunos de sus datos. Siempre espera a una persona.', params: { ficha: 'id', fuente: 'quién o qué lo confirma', campos_verificados: 'lista de campos (opcional). Si la pasas, SOLO esos datos quedan verificados y la ficha no se marca verificada en su totalidad' }, required: ['ficha', 'fuente'], touches: a => [a.ficha] },
-  compartir: { level: 'aprobar', desc: 'Pide cambiar quién ve una ficha. Siempre espera a una persona.', params: { ficha: 'id', visibilidad: 'private|shared|public' }, required: ['ficha', 'visibilidad'], touches: a => [a.ficha] },
+  compartir: { level: 'aprobar', desc: 'Pide cambiar quién ve una ficha: abierta (toda la compañía), compartida (solo los equipos o personas de «con»), privada (los demás la ven con candado) o confidencial (nadie más la ve). Siempre espera a una persona.', params: { ficha: 'id', visibilidad: 'abierta|compartida|privada|confidencial (o public|shared|private|confidential)', con: 'solo si es compartida: lista de equipos o personas por su nombre exacto (ej. ["Comercial", "Tomás Casas"])' }, required: ['ficha', 'visibilidad'], touches: a => [a.ficha] },
 };
 
 /** La descripción de cada herramienta; las que dependen de la estructura (tipos y relaciones) se arman con la estructura vigente. */
@@ -120,7 +123,8 @@ export function validateOp(op: Op, created: Set<string> = new Set()): string | n
     if (dup) return tr(`crear_tarea: esa tarea ya existe en ${a.ficha} (${dup.id}). No la dupliques; si cambia la fecha usa reprogramar_tarea.`, `crear_tarea: that task already exists in ${a.ficha} (${dup.id}). Do not duplicate it; if the date changes use reprogramar_tarea.`);
   }
   if (op.name === 'cancelar_evento' && !listEvents(getVaultPath()).some(e => e.title.toLowerCase() === String(a.titulo).toLowerCase() && e.date === a.fecha)) return tr(`cancelar_evento: no hay un evento «${a.titulo}» el ${a.fecha}.`, `cancelar_evento: there is no event “${a.titulo}” on ${a.fecha}.`);
-  if (op.name === 'compartir' && !['private', 'shared', 'public'].includes(String(a.visibilidad))) return tr('compartir: visibilidad debe ser private, shared o public.', 'compartir: visibility must be private, shared or public.');
+  if (op.name === 'compartir' && !normLevel(a.visibilidad)) return tr('compartir: visibilidad debe ser abierta, compartida, privada o confidencial.', 'compartir: visibility must be public, shared, private or confidential.');
+  if (op.name === 'compartir' && normLevel(a.visibilidad) === 'shared' && !shareList(a.con).length) return tr('compartir: para «compartida» di con quién (equipos o personas) en «con».', 'compartir: for «shared» say with whom (teams or people) in «con».');
   return null;
 }
 /** Id que crearía una operación crear_ficha (para que el resto del plan pueda referirse a ella). */
@@ -175,7 +179,7 @@ export function describeOp(op: Op): string {
     case 'marcar_verificado': return Array.isArray(a.campos_verificados) && a.campos_verificados.length
       ? tr(`Marcar como verificados SOLO los datos ${a.campos_verificados.join(', ')} de ${a.ficha} (fuente: ${a.fuente}); la ficha no queda verificada en su totalidad`, `Mark ONLY the data ${a.campos_verificados.join(', ')} of ${a.ficha} as verified (source: ${a.fuente}); the note is not verified as a whole`)
       : tr(`Marcar ${a.ficha} como verificada (fuente: ${a.fuente})`, `Mark ${a.ficha} as verified (source: ${a.fuente})`);
-    case 'compartir': return tr(`Cambiar quién ve ${a.ficha}: ${a.visibilidad}`, `Change who can see ${a.ficha}: ${a.visibilidad}`);
+    case 'compartir': { const lv = normLevel(a.visibilidad), nm = lv ? LEVEL_NAMES[lv] : [String(a.visibilidad), String(a.visibilidad)], con = shareList(a.con).join(', '); return tr(`Cambiar quién ve ${a.ficha}: ${nm[0].toLowerCase()}${con ? ` con ${con}` : ''}`, `Change who can see ${a.ficha}: ${nm[1].toLowerCase()}${con ? ` with ${con}` : ''}`); }
     default: return op.name;
   }
 }
@@ -291,7 +295,7 @@ export function executeOp(op: Op): string {
         return tr(`${a.ficha}: verificados ${done.join(', ')} (la ficha no queda verificada en su totalidad)`, `${a.ficha}: verified ${done.join(', ')} (the note is not verified as a whole)`);
       }
       const u = updateNoteFile(f, fm => { fm.verification_status = 'verified'; fm.verified_at = now; fm.verified_by = by; fm.verification_source = String(a.fuente).slice(0, 200); }); if (!u.ok) throw new Error(u.error); return tr(`${a.ficha} marcada como verificada`, `${a.ficha} marked as verified`); }
-    case 'compartir': { const r = setVisibility(vault, String(a.ficha), String(a.visibilidad), []); if (!(r as any).ok) throw new Error((r as any).error || tr('No se pudo cambiar.', 'Could not change it.')); return tr(`${a.ficha}: visibilidad ${a.visibilidad}`, `${a.ficha}: visibility ${a.visibilidad}`); }
+    case 'compartir': { const r = setVisibility(vault, String(a.ficha), String(a.visibilidad), shareList(a.con)); if (!(r as any).ok) throw new Error((r as any).error || tr('No se pudo cambiar.', 'Could not change it.')); return tr(`${a.ficha}: visibilidad ${a.visibilidad}`, `${a.ficha}: visibility ${a.visibilidad}`); }
   }
   throw new Error(tr(`«${op.name}» no existe en el menú.`, `“${op.name}” is not in the menu.`));
 }

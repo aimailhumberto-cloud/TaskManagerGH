@@ -10,7 +10,7 @@
  * Si la nota no dice nada, se asume el cerebro y dueño por defecto, y visibilidad privada.
  */
 
-export type BrainVisibility = 'private' | 'shared' | 'public';
+export type BrainVisibility = 'private' | 'shared' | 'public' | 'confidential';
 
 export type BrainOwnership = {
   brain_id: string;
@@ -19,7 +19,7 @@ export type BrainOwnership = {
   shared_with: string[];
 };
 
-const VISIBILITIES: BrainVisibility[] = ['private', 'shared', 'public'];
+const VISIBILITIES: BrainVisibility[] = ['private', 'shared', 'public', 'confidential'];
 
 function slug(value: unknown, fallback: string): string {
   const s = String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
@@ -43,7 +43,7 @@ export function resolveOwnership(
   const visibility: BrainVisibility = (VISIBILITIES as string[]).includes(raw) ? (raw as BrainVisibility) : 'private';
   const list = Array.isArray(fm.shared_with) ? fm.shared_with : (typeof fm.shared_with === 'string' && fm.shared_with.trim() ? fm.shared_with.split(',') : []);
   const shared_with = visibility === 'shared'
-    ? Array.from(new Set(list.map((x: unknown) => slug(x, '')).filter(Boolean))) as string[]
+    ? Array.from(new Set(list.map((x: unknown) => String(x ?? '').trim().toLowerCase().replace(/[^a-z0-9_:-]+/g, '-').replace(/^-+|-+$/g, '')).filter(Boolean))) as string[]
     : [];
   return {
     brain_id: slug(fm.brain_id, defaults.brain_id),

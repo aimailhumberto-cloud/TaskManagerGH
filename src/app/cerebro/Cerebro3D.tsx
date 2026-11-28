@@ -50,7 +50,19 @@ function glaze(cv: HTMLCanvasElement) {
 }
 const tainted = (cv: HTMLCanvasElement) => { try { cv.getContext('2d')!.getImageData(0, 0, 1, 1); return false; } catch { return true; } };
 /** La cara de la ficha: el mismo dibujo de la burbuja del mapa, en un lienzo cuadrado. Devuelve el lienzo que se puede usar. */
+/** Cara de una ficha con candado (privada de otra persona): vidrio gris con un candado, sin nombre. */
+function lockFace(S: number): HTMLCanvasElement {
+  const cv = document.createElement('canvas'); cv.width = cv.height = S; const ctx = cv.getContext('2d')!; const c = S / 2, r = S / 2 - 6;
+  ctx.beginPath(); ctx.arc(c, c, r, 0, Math.PI * 2); ctx.fillStyle = '#334155'; ctx.fill(); ctx.lineWidth = S / 24; ctx.strokeStyle = '#64748b'; ctx.stroke();
+  // Candado dibujado (no un emoji, para que se vea igual en todos los equipos).
+  const w = r * 0.62, h = r * 0.48, x = c - w / 2, y = c - h * 0.15;
+  ctx.fillStyle = '#cbd5e1'; ctx.beginPath(); ctx.roundRect(x, y, w, h, r * 0.08); ctx.fill();
+  ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = r * 0.11; ctx.beginPath(); ctx.arc(c, y, w * 0.32, Math.PI, 0); ctx.stroke();
+  ctx.fillStyle = '#334155'; ctx.beginPath(); ctx.arc(c, y + h * 0.45, r * 0.07, 0, Math.PI * 2); ctx.fill();
+  return cv;
+}
 function faceCanvas(n: NodeData, S = FACE): HTMLCanvasElement {
+  if (n.type === 'locked') { const lc = lockFace(S); glaze(lc); return lc; }
   const cv = document.createElement('canvas'); cv.width = cv.height = S; paintFace(n, cv);
   const out = tainted(cv) ? plainFace(n, S) : cv; glaze(out); return out;
 }
@@ -109,7 +121,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
   };
   const [layerInfo, setLayerInfo] = useState<{ shown: number; total: number; count: number; full: boolean; loose?: boolean } | null>(null);
   const insideRef = useRef<string | null>(null);
-  const nameOf = (n: NodeData) => String(n.title || n.id).replace(/^[A-Za-z ]+:\s*/, '');
+  const nameOf = (n: NodeData) => (n.type === 'locked' ? L('Ficha privada', 'Private note') : String(n.title || n.id).replace(/^[A-Za-z ]+:\s*/, ''));
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key !== 'Escape') return; e.preventDefault(); if (insideRef.current) exitRef.current(); else onClose(); };
     window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey);
@@ -464,7 +476,10 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           }
         };
         let lastTap = { id: '', t: 0 }, lastEmpty = 0;
-        const select = (v: N3) => { if (v.brain) openOtherRef.current(v.brain, v.n.id, nameOf(v.n)); else { setOtherCard(null); onSelect(v.n); } };
+        const select = (v: N3) => {
+          if (v.brain && v.n.type === 'locked') { setOtherCard({ title: L('Ficha privada', 'Private note'), body: L('Su dueño no la comparte contigo. Ves que existe y con qué se conecta, pero no su contenido.', 'Its owner does not share it with you. You see that it exists and what it connects to, but not its content.') }); return; }
+          if (v.brain) openOtherRef.current(v.brain, v.n.id, nameOf(v.n)); else { setOtherCard(null); onSelect(v.n); }
+        };
         renderer.domElement.addEventListener('pointerdown', onDown); renderer.domElement.addEventListener('pointerup', onUp);
 
         // ---- Entrar y salir de una esfera ----

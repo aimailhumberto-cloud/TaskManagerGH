@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireManager, accountErrorResponse } from '@/lib/accountGuard';
-import { listAccounts, createAccount, TOP_ROLES, AccountError, ROLES } from '@/lib/localAccounts';
+import { listAccounts, listTeams, createAccount, TOP_ROLES, AccountError, ROLES } from '@/lib/localAccounts';
 import { tr, withReqLang } from '@/lib/reqLang';
 export const dynamic = 'force-dynamic';
 
 async function _GET(request: NextRequest) {
   const g = await requireManager(request); if (!g.ok) return g.res;
-  return NextResponse.json({ accounts: listAccounts(), roles: ROLES, you: g.actor });
+  return NextResponse.json({ accounts: listAccounts(), roles: ROLES, teams: listTeams(), you: g.actor });
 }
 async function _POST(request: NextRequest) {
   const g = await requireManager(request); if (!g.ok) return g.res;

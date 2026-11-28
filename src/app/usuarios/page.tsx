@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import PageHero from '@/components/PageHero';
 import { usePagesT } from '@/lib/pagesI18n';
 
-type Acc = { id: string; email: string; name: string; role: string; isActive: boolean; mustChange: boolean; createdAt: string; lastLoginAt?: string };
+type Acc = { id: string; email: string; name: string; role: string; isActive: boolean; mustChange: boolean; createdAt: string; lastLoginAt?: string; teams?: string[] };
 const genPassword = () => { const a = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'; const b = crypto.getRandomValues(new Uint32Array(16)); return Array.from(b, n => a[n % a.length]).join('') + '-7'; };
 
 type Fila = { id: string; nombre: string; correo: string; rol: string; activa: boolean; ultimoIngreso: string | null; llaves: { id: string; nombre: string; alcance: string; ultimoUso: string | null; revocada: boolean }[]; cerebro: { existe: boolean; llamadas: number; bloqueadas: number; ultimaLlamada: string | null; pedidos: number; cambios: number; ultimoCambio: string | null }; estado: 'sin_entrar' | 'sin_agente' | 'agente_sin_usar' | 'activo' | 'inactiva' };
@@ -82,16 +82,17 @@ export default function UsuariosPage() {
             <p className="text-xs text-slate-500 sm:col-span-5">{T('La persona deberá cambiar la contraseña temporal al entrar. Mínimo 12 caracteres.')}</p>
           </form>
           <div className="overflow-x-auto rounded-2xl border border-[#dbe4f3] bg-white shadow-[0_12px_28px_-18px_rgba(11,31,77,0.22)]">
-            <table className="w-full text-sm"><thead className="bg-[#eef3fb] text-left text-xs uppercase tracking-wide text-slate-600"><tr><th className="p-3">{T('Nombre')}</th><th className="p-3">{T('Correo')}</th><th className="p-3">{T('Rol')}</th><th className="p-3">{T('Estado')}</th><th className="p-3">{T('Último acceso')}</th><th className="p-3"></th></tr></thead>
+            <table className="w-full text-sm"><thead className="bg-[#eef3fb] text-left text-xs uppercase tracking-wide text-slate-600"><tr><th className="p-3">{T('Nombre')}</th><th className="p-3">{T('Correo')}</th><th className="p-3">{T('Rol')}</th><th className="p-3">{T('Equipos')}</th><th className="p-3">{T('Estado')}</th><th className="p-3">{T('Último acceso')}</th><th className="p-3"></th></tr></thead>
               <tbody>{accounts.map(a => (
                 <tr key={a.id} className="border-t border-[#eef3fb]">
                   <td className="p-3 font-medium">{a.name}</td><td className="p-3">{a.email}</td>
                   <td className="p-3"><select className="rounded-lg border border-[#dbe4f3] bg-[#f2f6fd] px-2 py-1" value={a.role} onChange={e => call(`/api/admin/users/${a.id}`, 'PATCH', { role: e.target.value })}>{roles.map(r => <option key={r}>{r}</option>)}</select></td>
+                  <td className="p-3"><input key={(a.teams || []).join(',')} className="w-40 rounded-lg border border-[#dbe4f3] bg-[#f2f6fd] px-2 py-1 text-xs" defaultValue={(a.teams || []).join(', ')} placeholder={T('Comercial, Operaciones')} aria-label={T('Equipos de') + ' ' + a.name} title={T('Separados por coma. Sirven para compartir fichas con un equipo.')} onBlur={e => { const v = e.target.value.trim(); if (v !== (a.teams || []).join(', ')) call(`/api/admin/users/${a.id}`, 'PATCH', { teams: v }); }} /></td>
                   <td className="p-3"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${a.isActive ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{a.isActive ? T('Activa') : T('Desactivada')}</span>{a.mustChange ? T(' · debe cambiar clave') : ''}</td>
                   <td className="p-3">{a.lastLoginAt ? new Date(a.lastLoginAt).toLocaleString(locale) : T('Nunca')}</td>
                   <td className="space-x-3 whitespace-nowrap p-3 text-xs"><button className="font-medium text-[#0a3fbf] underline underline-offset-2" onClick={() => reset(a)}>{T('Restablecer clave')}</button><button className="font-medium text-[#0a3fbf] underline underline-offset-2" onClick={() => call(`/api/admin/users/${a.id}`, 'PATCH', { isActive: !a.isActive })}>{a.isActive ? T('Desactivar') : T('Activar')}</button></td>
                 </tr>))}
-                {accounts.length === 0 && <tr><td className="p-4 text-slate-500" colSpan={6}>{T('Aún no hay cuentas propias.')}</td></tr>}
+                {accounts.length === 0 && <tr><td className="p-4 text-slate-500" colSpan={7}>{T('Aún no hay cuentas propias.')}</td></tr>}
               </tbody></table>
           </div>
           {act && (

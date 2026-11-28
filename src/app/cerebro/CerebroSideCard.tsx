@@ -14,6 +14,7 @@ import { CommercialConnections } from '@/components/CommercialConnections';
 import type { SideCardProps } from './props';
 import { autoAssetFor } from '@/lib/assetCatalog';
 import { AssetPicker } from './AssetPicker';
+import { WhoSees } from './WhoSees';
 import { TypeIcon } from './TypeIcon';
 import type { NodeData, LinkData, BrainGraphResponse } from './types';
 import { BRAND_AVATARS, getPhotoUrlWithBust, getNodeCustomPhoto, drawPanamaFlag, drawCanadaFlag, drawUSAFlag, drawBelizeFlag, drawTrinidadFlag, drawSMJCorporateCrest, drawPersonAvatar, drawDistributorBadge, drawOrganizationBadge, drawBrandBadge, drawGlassDomeOverlay, drawAmericasMapBackdrop } from './nodeArt';
@@ -229,6 +230,9 @@ export function CerebroSideCard({ catalogScope, expandedBrandInDossier, expanded
                         )}
                       </div>
                     )}
+
+                    {/* Quién ve esta ficha (abierta, compartida, privada, confidencial) */}
+                    <WhoSees node={node} />
 
                     {/* 1. Telemetría Ejecutiva en Vivo (Metadatos de Alto Valor) */}
                     <div className="mb-3 bg-gradient-to-r from-sky-950/80 via-gray-950 to-indigo-950/80 border border-sky-500/40 rounded-xl p-3 shadow-inner">

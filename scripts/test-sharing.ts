@@ -2,7 +2,7 @@ import * as fs from 'fs'; import * as os from 'os'; import * as path from 'path'
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'share-'));
 const pv = path.join(root, 'vault'); fs.mkdirSync(pv, { recursive: true });
 const note = (dir: string, id: string, extra: string, body: string) => fs.writeFileSync(path.join(dir, id + '.md'), `---\nid: ${id}\ntitle: Ficha ${id}\ntype: person\n${extra}\n---\n${body}\n`);
-note(pv, 'hb-privada', '', 'SECRETO-HB'); note(pv, 'hb-publica', 'visibility: public', 'PUBLICO-HB'); note(pv, 'hb-para-ana', 'visibility: shared\nshared_with: [local-2]', 'SOLO-ANA-DE-HB'); note(pv, 'hb-rara', 'visibility: todos', 'VALOR-RARO');
+note(pv, 'hb-privada', 'visibility: private', 'SECRETO-HB'); note(pv, 'hb-confidencial', 'visibility: confidential', 'SECRETO-CONF'); note(pv, 'hb-publica', 'visibility: public', 'PUBLICO-HB'); note(pv, 'hb-para-ana', 'visibility: shared\nshared_with: [local-2]', 'SOLO-ANA-DE-HB'); note(pv, 'hb-rara', 'visibility: todos', 'VALOR-RARO');
 process.env.SMJ_VAULT_PATH = pv; process.env.LOCAL_ACCOUNTS_FILE = path.join(root, 'accounts', 'accounts.json'); process.env.AGENT_KEYS_FILE = path.join(root, 'accounts', 'k.json'); process.env.SESSION_SECRET = '0123456789abcdef0123456789abcdef';
 import * as B from '../src/lib/brains';
 import * as Sh from '../src/lib/sharing';
@@ -16,14 +16,14 @@ const hb = createAccount({ email: 'hb@t.co', name: 'HB', role: 'Owner', password
 const ana = createAccount({ email: 'ana@t.co', name: 'Ana', role: 'Miembro', password: 'Clave-larga-123', createdBy: hb.id });
 const luis = createAccount({ email: 'luis@t.co', name: 'Luis', role: 'Miembro', password: 'Clave-larga-123', createdBy: hb.id });
 const av = B.ensureBrain(ana.id, 'Ana')!, lv = B.ensureBrain(luis.id, 'Luis')!;
-note(av, 'ana-privada', '', 'SECRETO-ANA'); note(av, 'ana-para-luis', 'visibility: shared\nshared_with: [local-3]', 'DE-ANA-A-LUIS');
+note(av, 'ana-privada', '', 'SECRETO-ANA'); note(pv, 'hb-sin-nivel', '', 'ABIERTA-POR-DEFECTO'); note(av, 'ana-para-luis', 'visibility: shared\nshared_with: [local-3]', 'DE-ANA-A-LUIS');
 const ids = (r: Sh.SharedNode[]) => r.map(x => x.id).sort();
-eq('Ana ve de otros', ids(Sh.querySharedNodes(ana.id)), ['hb-para-ana', 'hb-publica']);
-eq('Luis ve de otros', ids(Sh.querySharedNodes(luis.id)), ['ana-para-luis', 'hb-publica']);
+eq('Ana ve de otros (lo sin nivel del principal es abierto)', ids(Sh.querySharedNodes(ana.id)), ['hb-para-ana', 'hb-publica', 'hb-sin-nivel']);
+eq('Luis ve de otros (lo sin nivel de Ana es privado)', ids(Sh.querySharedNodes(luis.id)), ['ana-para-luis', 'hb-publica', 'hb-sin-nivel']);
 eq('HB ve de otros', ids(Sh.querySharedNodes('hb')), []);
 const all = JSON.stringify([Sh.querySharedNodes(ana.id), Sh.querySharedNodes(luis.id), Sh.querySharedNodes('hb'), Sh.querySharedNodes('desconocido')]);
-eq('nunca sale lo privado', /SECRETO|VALOR-RARO/.test(all), false);
-eq('desconocido solo público', ids(Sh.querySharedNodes('desconocido')), ['hb-publica']);
+eq('nunca sale lo privado ni lo confidencial', /SECRETO|VALOR-RARO/.test(all), false);
+eq('desconocido solo lo abierto', ids(Sh.querySharedNodes('desconocido')), ['hb-publica', 'hb-sin-nivel']);
 eq('búsqueda', ids(Sh.querySharedNodes(ana.id, 'solo-ana')), ['hb-para-ana']);
 eq('búsqueda no encuentra privado', ids(Sh.querySharedNodes(ana.id, 'SECRETO')), []);
 // cambiar visibilidad
