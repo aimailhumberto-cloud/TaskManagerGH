@@ -7,6 +7,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { NodeData, LinkData } from './types';
 import { drawBubble, familyOf } from './bubbleArt';
 import { drawPanamaFlag, drawCanadaFlag, drawUSAFlag, drawBelizeFlag, drawTrinidadFlag } from './nodeArt';
+import { cerebroTray } from './useCanvasRenderLoop';
 
 interface Props {
   getNodes: () => NodeData[];
@@ -89,6 +90,7 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
   const exitRef = useRef<() => void>(() => {});
   const backRef = useRef<() => void>(() => {});
   const wideRef = useRef<() => void>(() => {});
+  const fitRef = useRef<() => void>(() => {});
   const insideRef = useRef<string | null>(null);
   const nameOf = (n: NodeData) => String(n.title || n.id).replace(/^[A-Za-z ]+:\s*/, '');
   useEffect(() => {
@@ -125,8 +127,6 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         host.appendChild(labels.domElement);
         const scene = new THREE.Scene(); scene.fog = new THREE.FogExp2(0x040a1c, 0.028); // atmósfera: lo lejano se apaga hacia el azul oscuro
         const camera = new THREE.PerspectiveCamera(50, W() / H(), 0.1, 400); // En pantallas angostas (celular de pie) la cámara se aleja para que quepa todo el cerebro.
-        const fitDist = () => Math.min(70, 23 * Math.pow(Math.max(1, 1.4 / (W() / H())), 0.95));
-        camera.position.set(0, 1.5, fitDist());
         scene.add(new THREE.AmbientLight(0x9fbfff, 0.7));
         const key = new THREE.PointLight(0xffffff, 90, 0, 2); key.position.set(12, 16, 24); scene.add(key);
         const rim = new THREE.PointLight(0x4cc9ff, 55, 0, 2); rim.position.set(-18, -10, -16); scene.add(rim);
@@ -135,9 +135,19 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         const all = getNodes().filter(n => !n.hiddenByFilter && n.type !== 'region');
         const nodes = all.slice().sort((a, b) => (b.radius || 0) - (a.radius || 0)).slice(0, MAX_NODES);
         const ids = new Set(nodes.map(n => n.id));
-        const cx = nodes.reduce((s, n) => s + n.x, 0) / Math.max(1, nodes.length), cy = nodes.reduce((s, n) => s + n.y, 0) / Math.max(1, nodes.length);
-        const ext = Math.max(1, ...nodes.map(n => Math.hypot(n.x - cx, n.y - cy)));
-        const R = 12;
+        // Forma de cerebro: un óvalo acostado (más ancho que alto, como un cerebro visto de lado), con una hendidura entre
+        // los dos hemisferios. En un celular de pie queda casi redondo para que quepa. La memoria temporal no estira el
+        // cerebro: va aparte, como un tronco debajo.
+        const inTray = (n: NodeData) => cerebroTray.ids.has(n.id);
+        const body = nodes.filter(n => !inTray(n)), stem = nodes.filter(inTray);
+        const core = body.find(n => n.type === 'core');
+        const cx = core ? core.x : body.reduce((s, n) => s + n.x, 0) / Math.max(1, body.length), cy = core ? core.y : body.reduce((s, n) => s + n.y, 0) / Math.max(1, body.length);
+        // Medida de cada lado (izquierda, derecha, arriba, abajo) sin dejar que unas pocas fichas lejanas la estiren:
+        // así el cerebro se llena parejo y el centro queda en el medio.
+        const reach = (vals: number[]) => { const s = vals.filter(v => v > 0).sort((a, b) => a - b); return Math.max(1, s.length ? s[Math.floor((s.length - 1) * 0.9)] : 1); };
+        const extL = reach(body.map(n => cx - n.x)), extR = reach(body.map(n => n.x - cx)), extU = reach(body.map(n => cy - n.y)), extD = reach(body.map(n => n.y - cy));
+        const clampU = (v: number) => Math.max(-1.08, Math.min(1.08, v));
+        const R = 12, ASPECT = Math.max(1.05, Math.min(1.5, (W() / H()) * 0.85)), RX = R * ASPECT, RY = R * 0.92;
         const DEPTH: Record<string, number> = { '#6f9bff': 0, '#4cc9ff': 0.55, '#4fe0d0': -0.55, '#b3a2ff': -0.3, '#ffb066': 0.35, '#ff8cc0': -0.75, '#ffd75e': -0.85, '#9db0d8': 0.8 };
         let seed = 7; const rnd = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
         const glow = glowTexture(THREE);
@@ -145,13 +155,24 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         const n3 = new Map<string, N3>();
         const meshes: any[] = [];
         const sphereGeo = new THREE.SphereGeometry(1, 40, 28);
+        let stemI = 0;
         for (const n of nodes) {
           const fam = familyOf(n.type);
-          const px = ((n.x - cx) / ext) * R, py = -((n.y - cy) / ext) * R;
-          // Las fichas se acomodan sobre una «cáscara» suave: más profundidad al centro, como un cerebro.
-          const bulge = Math.sqrt(Math.max(0, 1 - (px * px + py * py) / (R * R * 1.4)));
-          const pz = (DEPTH[fam.ring] ?? 0) * R * 0.45 + (rnd() - 0.5) * R * 0.5 * (0.4 + bulge);
-          const rad = Math.max(0.55, Math.min(1.7, ((n.radius || 22) / 24) * 0.8)) * (n.type === 'core' ? 1.45 : 1);
+          const rad = Math.max(0.6, Math.min(1.9, ((n.radius || 22) / 24) * 0.95)) * (n.type === 'core' ? 1.45 : 1);
+          let px: number, py: number, pz: number;
+          if (inTray(n)) {
+            // Tronco: de dos en dos, bajando y yendo un poco hacia atrás.
+            const row = Math.floor(stemI / 2), side = stemI % 2 ? 1 : -1; stemI++;
+            px = side * 0.95; py = -RY * 1.23 - 1.4 - row * 1.7; pz = -R * 0.12 - row * 0.45;
+          } else {
+            const dx = clampU((n.x - cx) / (n.x < cx ? extL : extR)), dy = clampU((n.y - cy) / (n.y < cy ? extU : extD));
+            px = dx * RX; py = -dy * RY;
+            // Hendidura: lo que no es el centro se aparta un poco de la línea del medio, hacia su hemisferio.
+            if (n !== core && Math.abs(px) < RX * 0.12) px = (px >= 0 ? 1 : -1) * (RX * 0.06 + Math.abs(px) * 0.5 + RX * 0.06);
+            // Las fichas se acomodan sobre una «cáscara» suave: más profundidad al centro, como un cerebro.
+            const bulge = Math.sqrt(Math.max(0, 1 - (dx * dx + dy * dy) / 1.4));
+            pz = (DEPTH[fam.ring] ?? 0) * R * 0.45 + (rnd() - 0.5) * R * 0.5 * (0.4 + bulge);
+          }
           const pos = new THREE.Vector3(px, py, pz);
           const canvas = faceCanvas(n);
           const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
@@ -173,7 +194,7 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         }
         // ---- Profundidad: polvo suspendido (lo cercano pasa rápido, lo lejano despacio) y la membrana del cerebro ----
         const box = new THREE.Vector3(1, 1, 1);
-        for (const v of n3.values()) box.set(Math.max(box.x, Math.abs(v.pos.x) + v.rad), Math.max(box.y, Math.abs(v.pos.y) + v.rad), Math.max(box.z, Math.abs(v.pos.z) + v.rad));
+        for (const v of n3.values()) if (!inTray(v.n)) box.set(Math.max(box.x, Math.abs(v.pos.x) + v.rad), Math.max(box.y, Math.abs(v.pos.y) + v.rad), Math.max(box.z, Math.abs(v.pos.z) + v.rad));
         const DUST = W() < 768 ? 800 : 2000;
         const dustPos = new Float32Array(DUST * 3);
         for (let i = 0; i < DUST; i++) {
@@ -184,13 +205,34 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         const dustGeo = new THREE.BufferGeometry(); dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
         const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({ map: glow, color: 0x8fd8ff, size: 0.16, sizeAttenuation: true, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false }));
         scene.add(dust);
-        const membrane = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 48), new THREE.ShaderMaterial({
+        const membraneMat = new THREE.ShaderMaterial({
           uniforms: { color: { value: new THREE.Color(0x3fa9ff) }, strength: { value: 0.26 } },
           vertexShader: 'varying vec3 vN; varying vec3 vV; void main(){ vN = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position, 1.0); vV = -mv.xyz; gl_Position = projectionMatrix * mv; }',
           fragmentShader: 'uniform vec3 color; uniform float strength; varying vec3 vN; varying vec3 vV; void main(){ float f = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.4); gl_FragColor = vec4(color * f * strength, f * strength); }',
           side: THREE.DoubleSide, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
-        }));
-        membrane.scale.set(box.x * 1.18, box.y * 1.18, Math.max(box.z, box.x * 0.7) * 1.18); scene.add(membrane);
+        });
+        // Una sola membrana acostada y, encima, la cisura entre los dos hemisferios: un arco tenue que va por el medio.
+        const memGeo = new THREE.SphereGeometry(1, 64, 48), bz = Math.max(box.z, box.y * 0.75) * 1.15;
+        const shell = new THREE.Mesh(memGeo, membraneMat); shell.scale.set(box.x * 1.14, box.y * 1.14, bz); scene.add(shell);
+        const fis: any[] = []; for (let i = 0; i <= 48; i++) { const t = -0.15 * Math.PI + (i / 48) * 1.3 * Math.PI; fis.push(new THREE.Vector3(0, Math.sin(t) * box.y * 1.12, Math.cos(t) * bz * 0.98)); }
+        scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(fis), new THREE.LineBasicMaterial({ color: 0x5fb8ff, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false })));
+        // El tronco: una envoltura angosta alrededor de la memoria temporal.
+        if (stem.length) {
+          const rows = Math.ceil(stem.length / 2);
+          const st = new THREE.Mesh(memGeo, membraneMat); st.scale.set(2.3, 1.2 + rows * 0.95, 1.8);
+          st.position.set(0, -RY * 1.23 - 1.4 - (rows - 1) * 0.85, -R * 0.12 - (rows - 1) * 0.22); scene.add(st);
+        }
+
+        // ---- Encuadre: la cámara mide el cerebro y la pantalla y se para justo para que quepa entero, aun girando ----
+        const fitView = () => {
+          let hw = box.x * 1.16, top = box.y * 1.14, bot = -box.y * 1.14;
+          for (const v of n3.values()) { hw = Math.max(hw, Math.hypot(v.pos.x, v.pos.z) + v.rad); top = Math.max(top, v.pos.y + v.rad); bot = Math.min(bot, v.pos.y - v.rad - 0.9); }
+          const midY = (top + bot) / 2, hh = (top - bot) / 2;
+          const vf = (camera.fov * Math.PI) / 360, hf = Math.atan(Math.tan(vf) * camera.aspect);
+          const d = Math.max(hh / Math.tan(vf), hw / Math.tan(hf)) * 1.02 + hw * 0.22;
+          return { pos: new THREE.Vector3(0, midY + d * 0.05, d), target: new THREE.Vector3(0, midY, 0), d };
+        };
+        const fit0 = fitView(); camera.position.copy(fit0.pos);
 
         // Las imágenes de las fichas cargan aparte: se vuelven a pintar las caras unas veces al principio.
         const repaint = () => { for (const v of n3.values()) { const cv = faceCanvas(v.n); v.canvas = cv; v.tex.image = cv; v.tex.needsUpdate = true; } };
@@ -268,7 +310,9 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         const composer = new EffectComposer(renderer); composer.addPass(new RenderPass(scene, camera));
         const bloom = new UnrealBloomPass(new THREE.Vector2(W(), H()), 0.45, 0.4, 0.78); composer.addPass(bloom); composer.addPass(new OutputPass());
         const controls = new OrbitControls(camera, renderer.domElement);
-        controls.enableDamping = true; controls.dampingFactor = 0.08; controls.minDistance = 8; controls.maxDistance = 70;
+        const MAXD = Math.max(70, fit0.d * 1.6);
+        controls.target.copy(fit0.target);
+        controls.enableDamping = true; controls.dampingFactor = 0.08; controls.minDistance = 8; controls.maxDistance = MAXD;
         controls.autoRotate = !reduce; controls.autoRotateSpeed = 0.55;
         let idle: number | undefined;
         controls.addEventListener('start', () => { controls.autoRotate = false; if (idle) clearTimeout(idle); });
@@ -279,7 +323,8 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
           if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) { down = null; return; } down = null;
           const r = renderer.domElement.getBoundingClientRect();
           ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
-          const hit = ray.intersectObjects(meshes.filter(m => m.visible), false)[0]; if (!hit) return;
+          const hit = ray.intersectObjects(meshes.filter(m => m.visible), false)[0];
+          if (!hit) { const t = performance.now(); if (t - lastEmpty < 380 && !insideId) refit(); lastEmpty = t; return; }
           const v = n3.get(hit.object.userData.id);
           // Desde adentro, tocar otra esfera es saltar a ella (viajando por la conexión).
           if (v && insideId) { if (v.n.id !== insideId) { onSelect(v.n); hop(v.n.id); } return; }
@@ -289,7 +334,7 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
             const nowT = performance.now(); if (lastTap.id === v.n.id && nowT - lastTap.t < 380) enter(v.n.id); lastTap = { id: v.n.id, t: nowT };
           }
         };
-        let lastTap = { id: '', t: 0 };
+        let lastTap = { id: '', t: 0 }, lastEmpty = 0;
         renderer.domElement.addEventListener('pointerdown', onDown); renderer.domElement.addEventListener('pointerup', onUp);
 
         // ---- Entrar y salir de una esfera ----
@@ -373,8 +418,8 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
           insideId = null; insideRef.current = null; setInside(null); trail.length = 0; ring1 = new Set(); ring2 = new Set();
           controls.rotateSpeed = 1; camera.fov = 50; camera.updateProjectionMatrix(); controls.enableZoom = true; controls.enablePan = true; controls.autoRotateSpeed = 0.55;
           clearRingLabels(); clearTubes();
-          const back = overview || { pos: new THREE.Vector3(0, 1.5, fitDist()), target: new THREE.Vector3() };
-          flyTo(back.pos, back.target, 1200, () => { controls.minDistance = 8; controls.maxDistance = 70; controls.autoRotate = !reduce; });
+          const back = overview || fitView();
+          flyTo(back.pos, back.target, 1200, () => { controls.minDistance = 8; controls.maxDistance = MAXD; controls.autoRotate = !reduce; });
         };
         enterRef.current = enter; exitRef.current = exit; backRef.current = goBack; wideRef.current = toggleWide;
         const onWheel = (e: WheelEvent) => { if (!insideId) return; e.preventDefault(); if (!fly) pullBy(Math.max(-3, Math.min(3, (e.deltaY * (e.deltaMode === 1 ? 33 : 1)) / 100))); };
@@ -387,7 +432,14 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         renderer.domElement.addEventListener('touchstart', onTouchStart, { passive: true });
         renderer.domElement.addEventListener('touchmove', onTouchMove, { passive: true });
         renderer.domElement.addEventListener('touchend', onTouchEnd);
-        const onResize = () => { renderer.setSize(W(), H()); labels.setSize(W(), H()); composer.setSize(W(), H()); bloom.setSize(W(), H()); camera.aspect = W() / H(); camera.updateProjectionMatrix(); };
+        // Volver a ver el cerebro entero (botón «Encuadrar», doble toque en el fondo, o al cambiar el tamaño de la pantalla).
+        const refit = (dur = 900) => { if (insideId) return; const f = fitView(); flyTo(f.pos, f.target, dur); };
+        fitRef.current = () => refit();
+        let lastSize = `${W()}x${H()}`;
+        const onResize = () => {
+          renderer.setSize(W(), H()); labels.setSize(W(), H()); composer.setSize(W(), H()); bloom.setSize(W(), H()); camera.aspect = W() / H(); camera.updateProjectionMatrix();
+          const s = `${W()}x${H()}`; if (s !== lastSize) { lastSize = s; refit(500); }
+        };
         const ro = new ResizeObserver(onResize); ro.observe(host);
 
         // ---- Cuadro a cuadro ----
@@ -442,6 +494,8 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
             if (Math.abs(op - (Number(el.dataset.op) || 0)) > 0.04) { el.style.opacity = op.toFixed(2); el.dataset.op = String(op); }
           }
           if (!reduce) dust.rotation.y += dt * 0.000015;
+          // La niebla se ajusta a qué tan lejos está la cámara: de lejos (celular de pie, o alejándose) el cerebro no se apaga.
+          scene.fog.density = 0.028 * Math.min(1, 34 / Math.max(1, camera.position.distanceTo(controls.target)));
           const k = Math.pow(0.93, dt / 16), time = now / 1000;
           for (const v of n3.values()) {
             v.flash *= k;
@@ -501,6 +555,12 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
       <button type="button" onClick={() => (inside ? exitRef.current() : onClose())} className="absolute top-3 left-3 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold shadow-2xl flex items-center gap-1.5">
         <span aria-hidden="true">←</span>{inside ? L(`Salir de ${inside.name}`, `Leave ${inside.name}`) : L('Volver al mapa 2D', 'Back to the 2D map')}
       </button>
+      {!inside && state === 'listo' && (
+        <button type="button" onClick={() => fitRef.current()} title={L('Ver el cerebro entero (o doble toque en el fondo)', 'See the whole brain (or double-tap the background)')} className="absolute bottom-4 right-3 px-3 py-2 rounded-xl bg-gray-900/85 hover:bg-gray-800 border border-sky-700 text-sky-100 text-xs font-semibold shadow-2xl flex items-center gap-1.5">
+          <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>
+          {L('Encuadrar', 'Fit')}
+        </button>
+      )}
       {!inside && tapped && state === 'listo' && (
         <button type="button" onClick={() => enterRef.current(tapped.id)} className="absolute bottom-4 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white text-sm font-semibold shadow-2xl">
           {L(`Entrar en ${tapped.name}`, `Go inside ${tapped.name}`)}
