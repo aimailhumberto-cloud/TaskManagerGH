@@ -12,7 +12,8 @@ import { PortfolioConnections } from '@/components/PortfolioConnections';
 import { CommercialConnections } from '@/components/CommercialConnections';
 import { resolveCollisions } from './collision';
 import { stepPhysics, LabelBoard } from './physics';
-import { drawLinks } from './linkArt';
+import { drawLinks, recentNodeIds } from './linkArt';
+import { stepSynapses, drawSynapses, drawAura } from './synapse';
 import type { RenderLoopProps } from './props';
 import type { NodeData, LinkData, BrainGraphResponse } from './types';
 import { BRAND_AVATARS, getPhotoUrlWithBust, getNodeCustomPhoto, drawPanamaFlag, drawCanadaFlag, drawUSAFlag, drawBelizeFlag, drawTrinidadFlag, drawSMJCorporateCrest, drawPersonAvatar, drawDistributorBadge, drawOrganizationBadge, drawBrandBadge, drawGlassDomeOverlay, drawAmericasMapBackdrop } from './nodeArt';
@@ -51,6 +52,8 @@ function vitalsOf(n: NodeData) {
   return v;
 }
 
+let reduceMotionRef = false;
+try { reduceMotionRef = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch {}
 export function useCanvasRenderLoop(props: RenderLoopProps) {
   const { animFrameRef, canvasRef, cappedInfoRef, drilldownStackRef, expansionsRef, gravityActive, hoveredNodeRef, linksRef, mounted, nativeLayoutDecorRef, nodesRef, selectedNodeIdRef, stackedDeck, transformRef, viewMode, hoodRef } = props;
     // 60FPS High-Precision Kinetic Loop with Collision Repulsion (Zero Overlap)
@@ -101,14 +104,18 @@ export function useCanvasRenderLoop(props: RenderLoopProps) {
       ctx.scale(dpr, dpr);
 
       // Deep space canvas background
-      ctx.fillStyle = '#071230';
+      // Fondo profundo: luz suave al centro y orillas en penumbra (como tejido iluminado por dentro).
+      ctx.fillStyle = '#040a1c';
       ctx.fillRect(0, 0, cssWidth, cssHeight);
-      const vignette = ctx.createRadialGradient(cssWidth / 2, cssHeight / 2, 0, cssWidth / 2, cssHeight / 2, Math.max(cssWidth, cssHeight) * 0.75);
-      vignette.addColorStop(0, 'rgba(10, 63, 191, 0.38)');
-      vignette.addColorStop(0.55, 'rgba(11, 31, 77, 0.30)');
+      const vignette = ctx.createRadialGradient(cssWidth / 2, cssHeight * 0.48, 0, cssWidth / 2, cssHeight * 0.48, Math.max(cssWidth, cssHeight) * 0.7);
+      vignette.addColorStop(0, 'rgba(20, 70, 190, 0.42)');
+      vignette.addColorStop(0.45, 'rgba(12, 36, 96, 0.30)');
       vignette.addColorStop(1, 'rgba(0, 0, 0, 0)');
       ctx.fillStyle = vignette;
       ctx.fillRect(0, 0, cssWidth, cssHeight);
+      const edge = ctx.createRadialGradient(cssWidth / 2, cssHeight / 2, Math.min(cssWidth, cssHeight) * 0.45, cssWidth / 2, cssHeight / 2, Math.max(cssWidth, cssHeight) * 0.8);
+      edge.addColorStop(0, 'rgba(0, 0, 0, 0)'); edge.addColorStop(1, 'rgba(0, 0, 8, 0.55)');
+      ctx.fillStyle = edge; ctx.fillRect(0, 0, cssWidth, cssHeight);
 
       // 3. Camera Transform
       ctx.save();
@@ -407,6 +414,9 @@ export function useCanvasRenderLoop(props: RenderLoopProps) {
       // En el vecindario de una región, todas sus fichas cuentan como conectadas al centro (no se atenúan).
       if (hoodRef.current?.id.startsWith('region::')) for (const id of hoodRef.current.ids) focusNeighborIds.add(id);
       drawLinks(ctx, { links, nodes, nodeMap, view: { left: viewLeft, right: viewRight, top: viewTop, bottom: viewBottom }, scale, time, focusId: activeEntityId, deckIds, focusCount: focusConnectedCount, hideIdle: viewMode === 'organigram' });
+      // Sinapsis: la onda de impulsos al abrir una ficha y los disparos sueltos de lo que está vivo.
+      stepSynapses({ links, nodeMap, now: performance.now(), waveId: cerebroWave.id, waveT: cerebroWave.t, recent: recentNodeIds(nodes), visible: nd => !!nd && !nd.hiddenByFilter });
+      drawSynapses(ctx, nodeMap, scale);
 
       // Rayos de región: del centro a cada región cerrada (la entrada) o de una región a sus fichas (vecindario de región).
       {
@@ -498,7 +508,9 @@ export function useCanvasRenderLoop(props: RenderLoopProps) {
         // Tamaño mínimo en pantalla: de lejos las burbujas no se encogen hasta perderse.
         // Las regiones cerradas se mantienen grandes aunque la cámara se aleje: su número siempre se lee.
         const baseR = n.type === 'region' ? Math.max(n.radius, Math.min(30 / scale, n.radius * 1.9)) : Math.max(n.radius, Math.min(14 / scale, n.radius * 1.35));
-        const r = (baseR + (isHovered ? 6 : 0) + pulse);
+        const vb = n.type === 'region' ? null : vitalsOf(n);
+        const breathe = vb && !vb.inactive && !reduceMotionRef ? (0.6 + 0.4 * vb.heat) * Math.sin(time * 1.4 + (n.x + n.y) * 0.013) * baseR * 0.035 : 0;
+        const r = (baseR + (isHovered ? 6 : 0) + pulse + breathe);
 
         // Enfoque visual: Jerarquía progresiva (Drill-down) y conversación activa
         const currentDrill = drilldownStackRef.current.length > 0 ? drilldownStackRef.current[drilldownStackRef.current.length - 1] : null;
@@ -542,6 +554,8 @@ export function useCanvasRenderLoop(props: RenderLoopProps) {
           ctx.strokeStyle = vit.due === 2 ? `rgba(255, 120, 120, ${0.25 + 0.5 * (1 - beat)})` : `rgba(159, 220, 255, ${0.2 + 0.45 * (1 - beat)})`;
           ctx.lineWidth = 1.6 * Math.max(1, 0.8 / scale); ctx.stroke();
         }
+        // Halo de la burbuja en el color de su tipo (más fuerte al elegirla, al pasar el cursor o cuando le llega un impulso).
+        if (n.type !== 'region' && r * scale >= 5) drawAura(ctx, n, r, cfg.glow, isSelected || isHovered);
         // Segunda capa del vecindario: presente pero discreta.
         const isOuter = !!hoodRef.current?.parents?.[n.id];
         if (isOuter) ctx.globalAlpha = isHovered ? 1 : 0.72;

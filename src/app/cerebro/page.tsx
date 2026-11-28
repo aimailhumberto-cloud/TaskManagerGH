@@ -22,6 +22,9 @@ import { CerebroSettingsMenu } from './CerebroSettingsMenu';
 import { CerebroSideCard } from './CerebroSideCard';
 import { LangContext, translate } from './i18n';
 import { useUiLang } from '@/lib/uiLang';
+import dynamic from 'next/dynamic';
+// La vista 3D (y su librería) solo se descarga cuando alguien la abre.
+const Cerebro3D = dynamic(() => import('./Cerebro3D'), { ssr: false });
 import { buildCommunities, readCommunityThreshold } from './communities';
 import { importanceFactor } from './bubbleArt';
 import { useCanvasRenderLoop, cerebroWave, cerebroTray } from './useCanvasRenderLoop';
@@ -121,6 +124,7 @@ export default function CerebroPage() {
   const [isSettingsMenuOpen, setIsSettingsMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [pinnedCount, setPinnedCount] = useState(0);
+  const [show3D, setShow3D] = useState(false);
   const [lastSyncTime, setLastSyncTime] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
 
@@ -1628,6 +1632,16 @@ export default function CerebroPage() {
 
           <CerebroLayers nodesRef={nodesRef} transformRef={transformRef} canvasRef={canvasRef} />
 
+          {/* En celular la tarjeta de abajo tapa los controles: el 3D también tiene su botón arriba a la derecha. */}
+          {!show3D && (
+            <button type="button" onClick={() => setShow3D(true)} className="md:hidden absolute top-[112px] right-3 z-20 px-3 py-1.5 rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 border border-sky-300/70 text-white text-xs font-semibold shadow-2xl">
+              {lang === 'en' ? 'View in 3D' : 'Ver en 3D'}
+            </button>
+          )}
+          {show3D && (
+            <Cerebro3D getNodes={() => nodesRef.current} getLinks={() => linksRef.current} onSelect={(n) => pushToStackedDeck(n)} onClose={() => setShow3D(false)} selectedId={selectedNodeIdRef.current} L={(es: string, en: string) => (lang === 'en' ? en : es)} />
+          )}
+
           {/* Bottom-Right Quick Controls: Unpin All + Centrar (P5/P6) */}
           <div className="absolute bottom-4 right-4 z-20 flex items-center gap-2 pointer-events-auto">
             {pinnedCount > 0 && (
@@ -1647,6 +1661,14 @@ export default function CerebroPage() {
                 <span>{regionsOpenCount > 0 && regionKeysFor(false).every(k => openRegionsRef.current.has(k) || !regionCountsRef.current[k]) ? t("Cerrar todo") : t("Abrir todo")}</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setShow3D(true)}
+              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 border border-sky-300/70 text-white text-xs font-mono font-semibold shadow-2xl flex items-center gap-1.5"
+              title={lang === 'en' ? 'See the brain in 3D' : 'Ver el cerebro en 3D'}
+            >
+              <span>{lang === 'en' ? 'View in 3D' : 'Ver en 3D'}</span>
+            </button>
             <button
               onClick={() => handleCenterAndFit()}
               className="px-3 py-1.5 rounded-xl bg-gray-900/95 hover:bg-gray-800 border border-sky-500/80 text-sky-300 text-xs font-mono font-semibold shadow-2xl flex items-center gap-1.5 backdrop-blur transition active:scale-95"

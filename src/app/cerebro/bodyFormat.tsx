@@ -55,11 +55,20 @@ export const TECHNICAL_HEADER_REGEX = /^##\s+(?:Corporate evidence batch|Visual 
 
 export const FORENSIC_NOISE_LINE_REGEX = /^(?:Source package:|Sources:|No legal ownership percentages|Verified local bytes|Research identity:|Observed 2026-11-09|Uncorroborated legacy fields|Professional contexts are not|No live deployment|Recopilacion SMJ|Solo datos explicitamente transcritos|SHA256)/i;
 
+/** Negrita (**así**) e itálica (*así*) del texto de una ficha: se dibujan como formato en vez de mostrar los asteriscos. */
+export function renderEmphasis(text: string, keyPrefix: string | number = 0): React.ReactNode[] {
+  return text.split(/(\*\*[^*\n]+?\*\*|(?<![\w*])\*[^*\s][^*\n]*?\*(?![\w*]))/g).map((seg, i) => {
+    if (/^\*\*[^*\n]+?\*\*$/.test(seg)) return <strong key={`${keyPrefix}-${i}`} className="font-semibold text-gray-100">{seg.slice(2, -2)}</strong>;
+    if (/^\*[^*\s][^*\n]*?\*$/.test(seg)) return <em key={`${keyPrefix}-${i}`} className="text-sky-200">{seg.slice(1, -1)}</em>;
+    return <React.Fragment key={`${keyPrefix}-${i}`}>{seg}</React.Fragment>;
+  });
+}
+
 export function renderInlineWithWikilinks(text: string, onWikilinkClick?: (target: string) => void, resolveLabel?: (target: string) => string) {
   const parts = text.split(/(\[\[.*?\]\])/g);
   return parts.map((part, index) => {
     const match = part.match(/^\[\[(.*?)\]\]$/);
-    if (!match) return <React.Fragment key={index}>{part}</React.Fragment>;
+    if (!match) return <React.Fragment key={index}>{renderEmphasis(part, index)}</React.Fragment>;
     const raw = match[1];
     const [target, alias] = raw.split('|');
     const cleanTarget = target.trim();
@@ -184,9 +193,11 @@ export function renderFormattedBody(body: string, onWikilinkClick?: (target: str
           );
         }
         if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+          // Sangría: una viñeta dentro de otra se corre a la derecha y lleva un punto hueco.
+          const level = Math.min(3, Math.floor(((line.match(/^\s*/) || [''])[0].replace(/\t/g, '  ').length) / 2));
           return (
-            <div key={idx} className="flex items-start gap-1.5 pl-2 text-gray-300">
-              <span className="text-sky-400 text-[10px] mt-0.5">•</span>
+            <div key={idx} className="flex items-start gap-1.5 text-gray-300" style={{ paddingLeft: 8 + level * 14 }}>
+              <span className="text-sky-400 text-[10px] mt-0.5">{level ? '◦' : '•'}</span>
               <span>{renderInlineWithWikilinks(trimmed.replace(/^[-*]\s+/, ''), onWikilinkClick, resolveLabel)}</span>
             </div>
           );
