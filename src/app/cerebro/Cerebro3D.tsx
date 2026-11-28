@@ -28,11 +28,26 @@ function plainFace(n: NodeData): HTMLCanvasElement {
   ctx.fillStyle = '#ffffff'; ctx.font = `700 ${Math.round(r * 0.75)}px Poppins, system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(initialsOf(String(n.title || n.id)), FACE / 2, FACE / 2 + 4);
   return cv;
 }
+/** Vidrio sobre la cara: sombra hacia el borde (para que no se vea plana) y un reflejo curvo arriba, como una canica. */
+function glaze(cv: HTMLCanvasElement) {
+  const ctx = cv.getContext('2d'); if (!ctx) return; const c = FACE / 2, r = FACE / 2 - 6;
+  ctx.save(); ctx.beginPath(); ctx.arc(c, c, r, 0, Math.PI * 2); ctx.clip();
+  const sh = ctx.createRadialGradient(c - r * 0.15, c - r * 0.2, r * 0.45, c, c, r);
+  sh.addColorStop(0, 'rgba(0,0,0,0)'); sh.addColorStop(0.75, 'rgba(2,8,24,0.12)'); sh.addColorStop(1, 'rgba(2,8,24,0.5)');
+  ctx.fillStyle = sh; ctx.fillRect(0, 0, FACE, FACE);
+  ctx.translate(c - r * 0.32, c - r * 0.46); ctx.rotate(-0.5); ctx.scale(1, 0.55);
+  const hl = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 0.5);
+  hl.addColorStop(0, 'rgba(255,255,255,0.55)'); hl.addColorStop(0.5, 'rgba(255,255,255,0.16)'); hl.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = hl; ctx.beginPath(); ctx.arc(0, 0, r * 0.5, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  // Luz de rebote abajo a la derecha, muy suave.
+  ctx.save(); ctx.beginPath(); ctx.arc(c, c, r - 2, 0.15, 1.45); ctx.strokeStyle = 'rgba(170,225,255,0.35)'; ctx.lineWidth = 4; ctx.stroke(); ctx.restore();
+}
 const tainted = (cv: HTMLCanvasElement) => { try { cv.getContext('2d')!.getImageData(0, 0, 1, 1); return false; } catch { return true; } };
 /** La cara de la ficha: el mismo dibujo de la burbuja del mapa, en un lienzo cuadrado. Devuelve el lienzo que se puede usar. */
 function faceCanvas(n: NodeData): HTMLCanvasElement {
   const cv = document.createElement('canvas'); cv.width = cv.height = FACE; paintFace(n, cv);
-  return tainted(cv) ? plainFace(n) : cv;
+  const out = tainted(cv) ? plainFace(n) : cv; glaze(out); return out;
 }
 function paintFace(n: NodeData, cv: HTMLCanvasElement) {
   const ctx = cv.getContext('2d'); if (!ctx) return;
@@ -108,7 +123,7 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         const labels = new CSS2DRenderer(); labels.setSize(W(), H());
         Object.assign(labels.domElement.style, { position: 'absolute', inset: '0', pointerEvents: 'none' });
         host.appendChild(labels.domElement);
-        const scene = new THREE.Scene(); scene.fog = new THREE.FogExp2(0x040a1c, 0.018);
+        const scene = new THREE.Scene(); scene.fog = new THREE.FogExp2(0x040a1c, 0.028); // atmósfera: lo lejano se apaga hacia el azul oscuro
         const camera = new THREE.PerspectiveCamera(50, W() / H(), 0.1, 400); // En pantallas angostas (celular de pie) la cámara se aleja para que quepa todo el cerebro.
         const fitDist = () => Math.min(70, 23 * Math.pow(Math.max(1, 1.4 / (W() / H())), 0.95));
         camera.position.set(0, 1.5, fitDist());
@@ -141,13 +156,42 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
           const canvas = faceCanvas(n);
           const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
           const face = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false }));
-          face.scale.setScalar(rad * 1.9); face.position.copy(pos); scene.add(face);
+          // La cara va encima de su vidrio (si no, el vidrio la vela de cerca); el reflejo ya va pintado en la cara.
+          face.scale.setScalar(rad * 1.9); face.position.copy(pos); face.renderOrder = 2; scene.add(face);
           const mat = new THREE.MeshPhysicalMaterial({ color: new THREE.Color(fam.ring), roughness: 0.08, metalness: 0.0, clearcoat: 1, clearcoatRoughness: 0.06, transparent: true, opacity: 0.16, emissive: new THREE.Color(fam.fill), emissiveIntensity: 0.1, depthWrite: false });
+          // Borde de vidrio: la orilla de la esfera brilla y se ve más sólida que el centro (efecto Fresnel).
+          mat.onBeforeCompile = (sh: any) => {
+            sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>',
+              'float fr = pow(1.0 - abs(dot(normalize(vViewPosition), normal)), 2.6);\n' +
+              'outgoingLight += mix(diffuse, vec3(1.0), 0.2) * fr * 0.8;\n' +
+              'diffuseColor.a = max(diffuseColor.a, fr * 0.65);\n#include <opaque_fragment>');
+          };
           const mesh = new THREE.Mesh(sphereGeo, mat); mesh.scale.setScalar(rad); mesh.position.copy(pos); mesh.userData.id = n.id; scene.add(mesh); meshes.push(mesh);
           const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color: new THREE.Color(fam.ring), transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false }));
-          halo.scale.setScalar(rad * 3.2); halo.position.copy(pos); scene.add(halo);
+          halo.scale.setScalar(rad * 3.2); halo.position.copy(pos); halo.renderOrder = -1; scene.add(halo);
           n3.set(n.id, { n, pos, rad, mesh, face, halo, canvas, tex, flash: 0, ring: fam.ring });
         }
+        // ---- Profundidad: polvo suspendido (lo cercano pasa rápido, lo lejano despacio) y la membrana del cerebro ----
+        const box = new THREE.Vector3(1, 1, 1);
+        for (const v of n3.values()) box.set(Math.max(box.x, Math.abs(v.pos.x) + v.rad), Math.max(box.y, Math.abs(v.pos.y) + v.rad), Math.max(box.z, Math.abs(v.pos.z) + v.rad));
+        const DUST = W() < 768 ? 800 : 2000;
+        const dustPos = new Float32Array(DUST * 3);
+        for (let i = 0; i < DUST; i++) {
+          // Repartido dentro de la membrana y un poco afuera.
+          const u = Math.random() * 2 - 1, th = Math.random() * Math.PI * 2, rr = Math.cbrt(Math.random()) * 1.35, s = Math.sqrt(1 - u * u);
+          dustPos[i * 3] = s * Math.cos(th) * rr * box.x; dustPos[i * 3 + 1] = u * rr * box.y; dustPos[i * 3 + 2] = s * Math.sin(th) * rr * Math.max(box.z, box.x * 0.7);
+        }
+        const dustGeo = new THREE.BufferGeometry(); dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+        const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({ map: glow, color: 0x8fd8ff, size: 0.16, sizeAttenuation: true, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false }));
+        scene.add(dust);
+        const membrane = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 48), new THREE.ShaderMaterial({
+          uniforms: { color: { value: new THREE.Color(0x3fa9ff) }, strength: { value: 0.26 } },
+          vertexShader: 'varying vec3 vN; varying vec3 vV; void main(){ vN = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position, 1.0); vV = -mv.xyz; gl_Position = projectionMatrix * mv; }',
+          fragmentShader: 'uniform vec3 color; uniform float strength; varying vec3 vN; varying vec3 vV; void main(){ float f = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.4); gl_FragColor = vec4(color * f * strength, f * strength); }',
+          side: THREE.DoubleSide, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+        }));
+        membrane.scale.set(box.x * 1.18, box.y * 1.18, Math.max(box.z, box.x * 0.7) * 1.18); scene.add(membrane);
+
         // Las imágenes de las fichas cargan aparte: se vuelven a pintar las caras unas veces al principio.
         const repaint = () => { for (const v of n3.values()) { const cv = faceCanvas(v.n); v.canvas = cv; v.tex.image = cv; v.tex.needsUpdate = true; } };
         const repaints = [500, 1500, 3500, 7000].map(ms => window.setTimeout(repaint, ms));
@@ -157,7 +201,7 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         for (const v of n3.values()) {
           if (!named.has(v.n.id) && v.n.id !== selectedId) continue;
           const div = document.createElement('div');
-          div.textContent = String(v.n.title || '').replace(/^[A-Za-z ]+:\s*/, '');
+          div.textContent = String(v.n.title || '').replace(/^[A-Za-z ]+:\s*/, ''); div.dataset.fs = '11';
           Object.assign(div.style, { color: '#dbeafe', font: '600 11px Poppins, system-ui, sans-serif', padding: '2px 7px', borderRadius: '999px', background: 'rgba(4,10,28,0.72)', whiteSpace: 'nowrap', transform: 'translateY(14px)' });
           const lab = new CSS2DObject(div); lab.position.copy(v.pos).add(new THREE.Vector3(0, -v.rad * 1.15, 0)); scene.add(lab); v.label = lab;
         }
@@ -165,18 +209,43 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         // ---- Conexiones: curvas en el espacio ----
         type E3 = { a: string; b: string; curve: any; line: any };
         const edges: E3[] = []; const adj = new Map<string, E3[]>();
-        const linkMat = new THREE.LineBasicMaterial({ color: 0x5fc8ff, transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false });
+        // Cada conexión va del borde de una esfera al borde de la otra (no de centro a centro, así no queda colgando),
+        // con un degradado del color de una al de la otra. La niebla la apaga igual que a sus esferas.
+        const linkMat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false });
         const seen = new Set<string>();
+        const colA = new THREE.Color(), colB = new THREE.Color(), colT = new THREE.Color();
         for (const l of getLinks()) {
           if (!ids.has(l.source) || !ids.has(l.target) || l.source === l.target) continue;
           const k = l.source < l.target ? l.source + '|' + l.target : l.target + '|' + l.source; if (seen.has(k)) continue; seen.add(k);
-          const A = n3.get(l.source)!.pos, B = n3.get(l.target)!.pos;
-          const mid = A.clone().add(B).multiplyScalar(0.5); const out = mid.clone().normalize().multiplyScalar(A.distanceTo(B) * 0.18); mid.add(out);
+          const va = n3.get(l.source)!, vb = n3.get(l.target)!; const A0 = va.pos, B0 = vb.pos;
+          const mid = A0.clone().add(B0).multiplyScalar(0.5); const out = mid.clone().normalize().multiplyScalar(A0.distanceTo(B0) * 0.18); mid.add(out);
+          const A = A0.clone().add(mid.clone().sub(A0).setLength(va.rad * 0.98)), B = B0.clone().add(mid.clone().sub(B0).setLength(vb.rad * 0.98));
           const curve = new THREE.QuadraticBezierCurve3(A, mid, B);
-          const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(curve.getPoints(24)), linkMat.clone()); scene.add(line);
+          const geo = new THREE.BufferGeometry().setFromPoints(curve.getPoints(24));
+          colA.set(va.ring).lerp(new THREE.Color(0xffffff), 0.15); colB.set(vb.ring).lerp(new THREE.Color(0xffffff), 0.15);
+          const cols = new Float32Array(25 * 3); for (let i = 0; i <= 24; i++) { colT.copy(colA).lerp(colB, i / 24); cols[i * 3] = colT.r; cols[i * 3 + 1] = colT.g; cols[i * 3 + 2] = colT.b; }
+          geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+          const line = new THREE.Line(geo, linkMat.clone()); scene.add(line);
           const e = { a: l.source, b: l.target, curve, line }; edges.push(e);
           (adj.get(l.source) || adj.set(l.source, []).get(l.source)!).push(e); (adj.get(l.target) || adj.set(l.target, []).get(l.target)!).push(e);
         }
+
+        // Las conexiones de la esfera elegida (o en la que se está) se ven gruesas, como tubos de luz; el resto sigue fino.
+        const tubes: any[] = [];
+        const clearTubes = () => { for (const t of tubes.splice(0)) { scene.remove(t); t.geometry.dispose(); t.material.dispose(); } };
+        const tube = (e: E3, radius: number, opacity: number) => {
+          const g = new THREE.TubeGeometry(e.curve, 24, radius, 6, false); const lc = e.line.geometry.getAttribute('color');
+          const n = g.getAttribute('position').count, cols = new Float32Array(n * 3);
+          for (let i = 0; i < n; i++) { const s = Math.min(24, Math.floor(i / 7)); cols[i * 3] = lc.getX(s); cols[i * 3 + 1] = lc.getY(s); cols[i * 3 + 2] = lc.getZ(s); }
+          g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+          const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false }));
+          scene.add(m); tubes.push(m);
+        };
+        const tubesFor = (id: string, around?: Set<string>) => {
+          clearTubes();
+          for (const e of adj.get(id) || []) tube(e, 0.03, 0.55);
+          if (around) { let k = 0; for (const r of around) for (const e of adj.get(r) || []) { if (e.a === id || e.b === id || k++ > 140) continue; tube(e, 0.014, 0.3); } }
+        };
 
         // ---- Impulsos de sinapsis, con estela ----
         type P3 = { e: E3; from: string; t: number; sp: number; gen: number; s: number; sprites: any[] };
@@ -215,7 +284,7 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
           // Desde adentro, tocar otra esfera es saltar a ella (viajando por la conexión).
           if (v && insideId) { if (v.n.id !== insideId) { onSelect(v.n); hop(v.n.id); } return; }
           if (v) {
-            fire(v.n.id, 0, null, 1); onSelect(v.n); setTapped({ id: v.n.id, name: nameOf(v.n) });
+            fire(v.n.id, 0, null, 1); onSelect(v.n); setTapped({ id: v.n.id, name: nameOf(v.n) }); tubesFor(v.n.id);
             // Doble toque (dos toques seguidos en la misma esfera): entrar.
             const nowT = performance.now(); if (lastTap.id === v.n.id && nowT - lastTap.t < 380) enter(v.n.id); lastTap = { id: v.n.id, t: nowT };
           }
@@ -239,7 +308,7 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
         const neighborsOf = (id: string) => (adj.get(id) || []).map(e => (e.a === id ? e.b : e.a));
         const addLabel = (o: N3, dim: boolean) => {
           if (o.label) return;
-          const div = document.createElement('div'); div.textContent = nameOf(o.n);
+          const div = document.createElement('div'); div.textContent = nameOf(o.n); div.dataset.fs = dim ? '10' : '11';
           Object.assign(div.style, { color: dim ? '#93c5fd' : '#dbeafe', font: `600 ${dim ? 10 : 11}px Poppins, system-ui, sans-serif`, padding: '2px 7px', borderRadius: '999px', background: 'rgba(4,10,28,0.72)', whiteSpace: 'nowrap', transform: 'translateY(14px)', opacity: dim ? '0.8' : '1' });
           const lab = new CSS2DObject(div); lab.position.copy(o.pos).add(new THREE.Vector3(0, -o.rad * 1.15, 0)); scene.add(lab); o.label = lab; ringLabels.push({ lab, o });
         };
@@ -251,6 +320,7 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
           if (wide) for (const r of ring1) for (const x of neighborsOf(r)) if (x !== id && !ring1.has(x)) ring2.add(x);
           for (const x of ring1) { const o = n3.get(x); if (o) addLabel(o, false); }
           [...ring2].map(x => n3.get(x)!).filter(Boolean).sort((a, b) => b.rad - a.rad).slice(0, 30).forEach(o => addLabel(o, true));
+          tubesFor(id, wide ? ring1 : undefined);
         };
         const announce = (id: string) => {
           const v = n3.get(id)!; const prev = trail.length ? n3.get(trail[trail.length - 1]) : undefined;
@@ -302,7 +372,7 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
           if (!insideId) return;
           insideId = null; insideRef.current = null; setInside(null); trail.length = 0; ring1 = new Set(); ring2 = new Set();
           controls.rotateSpeed = 1; camera.fov = 50; camera.updateProjectionMatrix(); controls.enableZoom = true; controls.enablePan = true; controls.autoRotateSpeed = 0.55;
-          clearRingLabels();
+          clearRingLabels(); clearTubes();
           const back = overview || { pos: new THREE.Vector3(0, 1.5, fitDist()), target: new THREE.Vector3() };
           flyTo(back.pos, back.target, 1200, () => { controls.minDistance = 8; controls.maxDistance = 70; controls.autoRotate = !reduce; });
         };
@@ -336,7 +406,7 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
             const mine = !!insideId && (e.a === insideId || e.b === insideId);
             const near = focus && (ring1.has(e.a) || ring1.has(e.b));
             const floor = mine ? 0.6 : near ? 0.32 : focus ? 0.06 : 0.2; // desde adentro, sus conexiones se ven como rayos
-            if (e.line.material.opacity > floor) e.line.material.opacity = Math.max(floor, e.line.material.opacity - dt * 0.0012); else e.line.material.opacity = floor;
+            if (e.line.material.opacity > floor) e.line.material.opacity = Math.max(floor, e.line.material.opacity - dt * 0.0007); // tras un pulso, la raya queda encendida un momento else e.line.material.opacity = floor;
           }
           if (fly) {
             const f = fly, u = Math.min(1, (now - f.start) / f.dur), ease = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
@@ -363,6 +433,15 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
           } else if (anyHidden) {
             anyHidden = false; for (const v of n3.values()) { v.mesh.visible = v.face.visible = v.halo.visible = true; if (v.label) v.label.visible = true; }
           }
+          // Nombres según la distancia: los cercanos grandes y claros, los lejanos chicos y tenues.
+          for (const v of n3.values()) {
+            const el = v.label?.element as HTMLElement | undefined; if (!el || !v.label.visible) continue;
+            const d = camera.position.distanceTo(v.pos), sc = Math.max(0.72, Math.min(1.3, 16 / Math.max(1, d)));
+            const fs = (Number(el.dataset.fs) || 11) * sc, op = Math.max(0.22, Math.min(1, 1.5 - d / 30));
+            if (Math.abs(fs - (Number(el.dataset.cur) || 0)) > 0.3) { el.style.fontSize = fs.toFixed(1) + 'px'; el.dataset.cur = String(fs); }
+            if (Math.abs(op - (Number(el.dataset.op) || 0)) > 0.04) { el.style.opacity = op.toFixed(2); el.dataset.op = String(op); }
+          }
+          if (!reduce) dust.rotation.y += dt * 0.000015;
           const k = Math.pow(0.93, dt / 16), time = now / 1000;
           for (const v of n3.values()) {
             v.flash *= k;
@@ -371,7 +450,9 @@ export default function Cerebro3D({ getNodes, getLinks, onSelect, onClose, selec
             v.mesh.scale.setScalar(sc); v.face.scale.setScalar(sc * 1.9);
             const id = v.n.id, inRing = ring1.has(id) || id === insideId, inFar = ring2.has(id);
             const base = focus ? (inRing ? 0.3 : inFar ? 0.24 : 0.05) : 0.18;
-            v.halo.scale.setScalar(sc * (3.2 + v.flash * 2)); v.halo.material.opacity = base + 0.7 * v.flash;
+            // Muy cerca de la cámara el halo se apaga: si no, vela la cara de la esfera.
+            const near = Math.max(0.12, Math.min(1, (camera.position.distanceTo(v.pos) - v.rad * 1.2) / (v.rad * 6)));
+            v.halo.scale.setScalar(sc * (3.2 + v.flash * 2)); v.halo.material.opacity = (base + 0.7 * v.flash) * near;
             v.face.material.opacity = focus && !inRing && !inFar ? 0.3 + 0.7 * v.flash : 1;
             v.mesh.material.emissiveIntensity = 0.1 + 0.9 * v.flash;
           }
