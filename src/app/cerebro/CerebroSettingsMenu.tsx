@@ -101,14 +101,14 @@ export function CerebroSettingsMenu({ catalogScope, fetchGraph, graphData, gravi
             {/* View Mode Selector */}
             <div>
               <label className="text-[10px] uppercase font-mono text-gray-400 block mb-1">{t("Modo de Perspectiva:")}</label>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-1 bg-gray-900 p-1 rounded-lg border border-gray-800">
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-1 bg-gray-900 p-1 rounded-lg border border-gray-800">
                 <button
                   onClick={() => handleSetViewMode('brujula')}
                   className={`py-1.5 rounded text-xs transition text-center ${
                     viewMode === 'brujula' ? 'bg-sky-600 text-white font-semibold shadow' : 'text-gray-400 hover:text-white'
                   }`}
                 >
-                  {t("Brújula")}
+                  {t("Inicio")}
                 </button>
                 <button
                   onClick={() => handleSetViewMode('version-1-ajustada')}
@@ -133,6 +133,14 @@ export function CerebroSettingsMenu({ catalogScope, fetchGraph, graphData, gravi
                   }`}
                 >
                   {t("Organigrama")}
+                </button>
+                <button
+                  onClick={() => handleSetViewMode('quadrants')}
+                  className={`py-1.5 rounded text-xs transition text-center ${
+                    viewMode === 'quadrants' ? 'bg-slate-700 text-white font-semibold shadow' : 'text-gray-400 hover:text-white'
+                  }`}
+                >
+                  {t("Cuadrantes")}
                 </button>
               </div>
             </div>

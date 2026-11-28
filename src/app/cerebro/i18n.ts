@@ -75,6 +75,7 @@ export const EN: Record<string, string> = {
   'Ver →': 'View →',
   '[BR] Brújula': '[BR] Compass',
   'Brújula': 'Compass',
+  'Volver al mapa como al entrar': 'Back to the map as it opens',
   'Columnas': 'Columns',
   'Inicio': 'Home',
   '[V1] V1 Ajustada': '[V1] Adjusted V1',

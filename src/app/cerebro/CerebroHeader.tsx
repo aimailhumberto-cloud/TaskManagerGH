@@ -102,19 +102,13 @@ export function CerebroHeader({ graphData, handleCenterAndFit, handleSetViewMode
           <div className="hidden lg:flex items-center bg-gray-900 p-0.5 rounded-lg border border-gray-700 text-xs">
             <button
               onClick={() => handleSetViewMode('brujula')}
-              className={`px-2 py-1 rounded transition text-[11px] font-medium ${
+              className={`px-2 py-1 rounded transition text-[11px] font-medium flex items-center gap-1 ${
                 viewMode === 'brujula' ? 'bg-sky-600 text-white shadow font-semibold' : 'text-gray-400 hover:text-white'
               }`}
+              title={t("Volver al mapa como al entrar")}
             >
-              {t("Brújula")}
-            </button>
-            <button
-              onClick={() => handleSetViewMode('version-1-ajustada')}
-              className={`px-2 py-1 rounded transition text-[11px] font-medium ${
-                viewMode === 'version-1-ajustada' ? 'bg-sky-600 text-white shadow font-semibold' : 'text-gray-400 hover:text-white'
-              }`}
-            >
-              {t("Columnas")}
+              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 11l9-7 9 7" /><path d="M5 10v10h5v-6h4v6h5V10" /></svg>
+              {t("Inicio")}
             </button>
             <button
               onClick={() => handleSetViewMode('constellations')}
@@ -131,14 +125,6 @@ export function CerebroHeader({ graphData, handleCenterAndFit, handleSetViewMode
               }`}
             >
               {t("Organigrama")}
-            </button>
-            <button
-              onClick={() => handleSetViewMode('quadrants')}
-              className={`px-2 py-1 rounded transition text-[11px] font-medium ${
-                viewMode === 'quadrants' ? 'bg-slate-700 text-white shadow font-semibold' : 'text-gray-400 hover:text-white'
-              }`}
-            >
-              {t("Cuadrantes")}
             </button>
           </div>
 

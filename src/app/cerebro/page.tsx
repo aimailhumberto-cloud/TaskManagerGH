@@ -328,6 +328,9 @@ export default function CerebroPage() {
         n.targetY = target.y;
       });
     }
+    // «Inicio» (la brújula) siempre deja el mapa como cuando carga: el vecindario del centro, reacomodándose.
+    // Si se viene de otra vista, se espera a que esa vista suelte sus posiciones (el efecto de viewMode) antes de acomodar.
+    if (mode === 'brujula') { if (viewMode === 'brujula') goHome(); else setTimeout(goHome, 80); }
   };
 
   const fetchGraph = async () => {
@@ -1197,6 +1200,19 @@ export default function CerebroPage() {
     setupNodesWithMode(graphData?.nodes || full.nodes, full.links);
     requestAnimationFrame(() => requestAnimationFrame(() => { updateCanvasDimensions(); handleCenterAndFit(); }));
     setTimeout(() => { updateCanvasDimensions(); handleCenterAndFit(); }, 420);
+  };
+
+  // Inicio: el mapa como al cargar. Cierra lo abierto, vuelve al vecindario del centro y las burbujas se reacomodan
+  // desde un leve desorden, igual que la primera vez. Lo que la persona fijó a mano sigue fijo.
+  const goHome = () => {
+    const core = fullGraphRef.current.nodes.find((n: any) => n.type === 'core');
+    resetToDefaultView();
+    if (!core) return;
+    enterHood({ id: core.id } as NodeData, undefined, true);
+    for (const n of nodesRef.current) {
+      if (n.isPinned) continue;
+      n.x += (Math.random() - 0.5) * 160; n.y += (Math.random() - 0.5) * 160; n.vx = 0; n.vy = 0;
+    }
   };
 
   // Abre la ficha completa de la burbuja del centro, sin mover el vecindario.
