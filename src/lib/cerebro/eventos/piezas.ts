@@ -53,6 +53,12 @@ function companyByDomain(): Map<string, any> {
     if (n.type !== 'person') continue; const d = domainOf(n.frontmatter?.email_primary); if (!d || GENERIC.has(d) || internal(d) || m.has(d)) continue;
     const org = byRef.get(n.frontmatter?.organization); if (org && COMPANY_TYPES.has(org.type)) m.set(d, org);
   }
+  // Último recurso: el dominio lleva el nombre de una empresa conocida (guixens.com → Guixens, medimex.com → MEDIMEX).
+  const GENERIC_WORDS = new Set(['group', 'inc', 'food', 'foods', 'international', 'ltd', 'llc', 'limited', 'company', 'corp', 'trading', 'imports', 'import', 'export', 'exports', 'distribution', 'wholesale', 'canada', 'belize', 'panama', 'primary', 'central', 'hub']);
+  const byName = all.filter((n: any) => COMPANY_TYPES.has(n.type)).map((n: any) => ({ n, ws: words(titleOf(n.title)).filter(w => w.length >= 5 && !GENERIC_WORDS.has(w)) })).filter(x => x.ws.length);
+  const base = m.get.bind(m);
+  const lookup = (d: string) => { const hit = base(d); if (hit || !d || GENERIC.has(d) || internal(d)) return hit; const label = d.split('.')[0].replace(/[^a-z]/g, ''); const c = byName.filter(x => x.ws.every(w => label.includes(w))).sort((a, b) => b.ws.length - a.ws.length || a.n.id.length - b.n.id.length)[0]; return c?.n; };
+  (m as any).get = lookup; (m as any).has = (d: string) => !!lookup(d);
   return m;
 }
 const list = (v: unknown): string[] => (Array.isArray(v) ? v : typeof v === 'string' && v ? v.split(/[;,]/) : []).map(x => String(x).trim()).filter(Boolean);
@@ -219,7 +225,8 @@ export function desarmar(text: string, opts: { hoy: string; sobre?: Sobre }): Pi
   }
   // 3) Empresas, mercados, marcas, proyectos: por tramos, para que un correo largo no se quede con las 4 primeras.
   const chunks = t.length > 400 ? oraciones(t).slice(0, 60) : [t];
-  for (const c of chunks) { try { for (const n of resolveEntities(c.slice(0, 600))) add(n, 'nombre'); } catch {} if (ents.length >= MAX_ENT) break; }
+  // (las personas NO se reconocen por una palabra suelta: «Héctor» no es Jenna Hector; para eso están el nombre completo, el correo y la cabecera)
+  for (const c of chunks) { try { for (const n of resolveEntities(c.slice(0, 600))) if (n.type !== 'person') add(n, 'nombre'); } catch {} if (ents.length >= MAX_ENT) break; }
   // 4) Nombres dudosos (dos Richard, o «Luis» que solo se parece a «Luisa») y nombres que nadie tiene.
   const ambiguas: Ambigua[] = ambRaw.map(a => ({ palabra: a.word, opciones: a.people.slice(0, 6) })).filter(a => a.opciones.every(o => !ids.has(o.id)));
   let desconocidas: string[] = []; try { desconocidas = unknownPeople(t.slice(0, 6000)); } catch {}

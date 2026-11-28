@@ -12,6 +12,7 @@ export interface CasoEvento {
     participan?: string[];         // deben recibir su línea
     noParticipan?: string[];       // NO deben recibir línea (mencionados o no aplica)
     tareas?: number; reuniones?: number;
+    compromisos?: number;          // tareas + reuniones (cuando cualquiera de las dos vale)
     crea?: string[];               // personas nuevas que se deben crear
     noCrea?: boolean;              // no se debe crear a nadie
     datos?: string[];              // fichas que deben recibir actualizar_campos
@@ -39,7 +40,7 @@ export const CASOS_EVENTOS: CasoEvento[] = [
   { id: 'E10', accion: 'pedir', texto: 'Cambia el correo de Jenna Hector a jhector@morganwilliams.ca', espera: { ruta: 'orden' } },
   { id: 'E11', accion: 'pedir', texto: 'Richard me dijo que el despacho de Busta a Belice se atrasa una semana.', espera: { ruta: 'pregunta' } },
   { id: 'E12', accion: 'pedir', texto: 'Reunión con Olivia Rampersad y Clint Villafana: acordamos priorizar los reefers de Canadá y revisar la temperatura con QA el lunes 7 de diciembre.',
-    espera: { ruta: 'evento', participan: ['person-olivia-rampersad', 'person-clint-villafana'], tareas: 1 } },
+    espera: { ruta: 'evento', participan: ['person-olivia-rampersad', 'person-clint-villafana'], compromisos: 1 } },
   { id: 'E13', accion: 'leer', texto: `De: Rory Mohammed <rory.mohammed@smjaleel.com>\nPara: Humberto Bouche <humberto.bouche@smjaleel.com>\nCC: Marvin Sargeant <marvin.sargeant@smjaleel.com>\nAsunto: Copilot\n\nHumberto, te asigné la licencia de Copilot. Marvin te puede llamar por Teams para revisar el acceso a Exports Reports.\nRory`,
     espera: { ruta: 'evento', participan: ['person-rory-mohammed', 'person-humberto-bouche'], noCrea: true } },
   { id: 'E14', accion: 'leer', texto: `De: Aisha Rudon <arudon@santiagocastilloltd.com>\nPara: Humberto Bouche <humberto.bouche@smjaleel.com>\nCC: Luisa Santos <lsantos@santiagocastilloltd.com>\nAsunto: Pago factura 4471\n\nBuenos días, confirmamos el pago de la factura 4471 por USD 48,300. Luisa les envía el comprobante.\nAisha`,
@@ -73,6 +74,7 @@ export function puntuar(c: CasoEvento, r: any, ms: number): ResultadoCaso {
     const nt = ops.filter(o => o.name === 'crear_tarea').length, nr = ops.filter(o => o.name === 'agendar').length;
     if (e.tareas !== undefined && nt < e.tareas) fallas.push(`tareas ${nt}, se esperaba al menos ${e.tareas}`);
     if (e.reuniones !== undefined && nr < e.reuniones) fallas.push(`reuniones ${nr}, se esperaba al menos ${e.reuniones}`);
+    if (e.compromisos !== undefined && nt + nr < e.compromisos) fallas.push(`compromisos ${nt + nr}, se esperaba al menos ${e.compromisos}`);
     const creadas = ops.filter(o => o.name === 'crear_ficha').map(o => String(o.args?.nombre));
     for (const n of e.crea || []) if (!creadas.includes(n)) fallas.push(`no creó a ${n}`);
     if (e.noCrea && creadas.length) fallas.push(`creó a ${creadas.join(', ')} y no debía`);
