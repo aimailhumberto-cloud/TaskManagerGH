@@ -7,6 +7,7 @@
  *                  cifras, archivos, «puede interesarte» y «lo que falta». Cada dato dice de qué ficha sale.
  * Todo sale del cerebro vivo; nada se inventa. En la fase 3 el Cerebro (IA) redacta encima de esto.
  */
+import { eventosDe, type Evento } from './cerebro/eventos/evento';
 import * as path from 'path';
 import { loadBrainGraph, getBrainNodeDetail, getUnifiedBrainTasks, getVaultPath, getPanamaDate, getVaultVersion, type BrainNode } from './smjBrainService';
 import { readJournal, type JournalEntry } from './journal';
@@ -364,6 +365,17 @@ export function dossier(input: { q?: string; nodeIds?: string[]; size?: DossierS
   const figures: any[] = [];
   for (const d of tasks.distributors) { const n = focus.find(f => norm(displayTitle(f.title)) === norm(d.name) || norm(f.frontmatter?.company_name) === norm(d.name) || norm(f.frontmatter?.short_name) === norm(d.name)); if (n) figures.push({ name: `Cuota ${displayTitle(n.title)}`, target: d.targetCasesYear ?? null, actual: d.actualCasesYTD ?? null, compliance: typeof d.complianceRate === 'number' ? d.complianceRate : null, status: d.status, ...src(n) }); }
   for (const k of listKpis(getVaultPath())) if (kws.some(w => norm(k.name).includes(w))) figures.push({ name: k.name, value: k.value, unit: k.unit, target: k.target, period: k.period, updatedAt: k.updatedAt, from: 'kpis', verification: null });
+  // Lo que pasó (motor de eventos): los eventos de las fichas del núcleo Y de su gente, una sola vez cada uno, lo más nuevo primero.
+  // De ahí salen también los hilos de correo (para saber en cuál responder) y los archivos (dónde están).
+  const evIds = new Set<string>([...focus.map(n => n.id), ...contacts.map(c => String(c.from || '')).filter(id => ix.byId.has(id))]);
+  let evs: Evento[] = []; try { evs = eventosDe(getVaultPath(), evIds, { dias: 90, limit: size === 'breve' ? 4 : size === 'completo' ? 25 : 10 }); } catch {}
+  const eventos = evs.map(e => ({ fecha: e.fecha, tipo: e.tipo, resumen: e.resumen.slice(0, 400), tema: e.tema?.title || null, participaron: e.participantes.map(p => p.title), mencionados: e.mencionados.map(m => m.title),
+    ...(e.correo?.asunto || e.correo?.hilo ? { correo: { asunto: e.correo?.asunto || null, de: e.correo?.de || null, hilo: e.correo?.hilo || null } } : {}),
+    ...(e.archivos.length ? { archivos: e.archivos.map(a => ({ nombre: a.nombre, enlace: a.url || a.ruta || null })) } : {}), from: `evento:${e.id}`, verification: null }));
+  const hilosMap = new Map<string, { asunto: string | null; hilo: string | null; ultimo: string; de: string | null; con: string[]; tema: string | null }>();
+  for (const e of evs) { const k = (e.correo?.hilo || e.correo?.asunto || '').trim().toLowerCase(); if (!k || hilosMap.has(k)) continue; hilosMap.set(k, { asunto: e.correo?.asunto || null, hilo: e.correo?.hilo || null, ultimo: e.fecha, de: e.correo?.de || null, con: e.participantes.map(p => p.title), tema: e.tema?.title || null }); }
+  const hilos = [...hilosMap.values()].slice(0, 6);
+  const documentos = evs.flatMap(e => e.archivos.map(a => ({ nombre: a.nombre, enlace: a.url || a.ruta || null, tipo: a.tipo, fecha: e.fecha, tema: e.tema?.title || null }))).slice(0, 10);
   const files = focus.map(n => ({ node: displayTitle(n.title), path: rel(n), images: [...asArray(n.frontmatter?.avatar_image), ...asArray(n.frontmatter?.visual_logo_url), ...asArray(n.frontmatter?.gallery_photos)].filter((v, i, a) => a.indexOf(v) === i).slice(0, 6), from: n.id }));
 
   // Puede interesarte: lo conectado al núcleo que no se pidió, con el porqué.
@@ -396,7 +408,8 @@ export function dossier(input: { q?: string; nodeIds?: string[]; size?: DossierS
   const answer = [
     core.length ? `${ask}: ${groupTxt}.` : `${ask} (${(replyLang() === 'en' ? TYPE_EN : TYPE_ES)[matched[0].type]?.[0] || matched[0].type}).`,
     main ? `${tr('Contacto principal', 'Main contact')}: ${main.name}${main.role ? `, ${main.role}` : ''}${main.email ? ` (${main.email})` : ''}.` : '',
-    lastContact[0] ? `${tr('Último registro', 'Last record')}: ${lastContact[0].date || tr('s/f', 'n/d')} · ${cut(lastContact[0].subject || lastContact[0].summary || lastContact[0].kind)}` : '',
+    eventos[0] ? `${tr('Lo último que pasó', 'The latest that happened')}: ${eventos[0].fecha} · ${cut(eventos[0].resumen, 200)}` : '',
+    lastContact[0] && !eventos[0] ? `${tr('Último registro', 'Last record')}: ${lastContact[0].date || tr('s/f', 'n/d')} · ${cut(lastContact[0].subject || lastContact[0].summary || lastContact[0].kind)}` : '',
     steps[0] ? `${tr('Próximo paso', 'Next step')}: ${steps[0].date || tr('sin fecha', 'no date')} · ${cut(steps[0].title, 100)}${(steps[0] as any).overdue || (steps[0].date && steps[0].date < dateStr) ? tr(' (vencido)', ' (overdue)') : ''}` : '',
   ].filter(Boolean).join(' ');
 
@@ -406,7 +419,7 @@ export function dossier(input: { q?: string; nodeIds?: string[]; size?: DossierS
     matched: matched.map(n => ({ ...ref(n), path: rel(n) })),
     core: core.map(n => ({ ...ref(n), path: rel(n) })),
     sources: focus.map(n => ({ ...ref(n), path: rel(n), updated: updated(n), verification: verif(n) })),
-    contacts: contacts.slice(0, L.contacts), lastContact: lastContact.slice(0, L.contacts), nextSteps: steps, agenda, changes, figures,
+    contacts: contacts.slice(0, L.contacts), lastContact: lastContact.slice(0, L.contacts), eventos, hilos, documentos, nextSteps: steps, agenda, changes, figures,
     files: size === 'breve' ? [] : files, mayInterest, missing: [...new Set(missing)],
     dataAsOf: { iso: new Date().toISOString(), panama: `${dateStr} ${timeStr}`, vaultVersion: ix.version },
     howToGoDeeper: 'GET /api/agent/brain?node=<id>&context=1 para una ficha con su entorno; GET /api/agent/search?q= para buscar más.',

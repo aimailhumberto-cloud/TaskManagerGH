@@ -35,13 +35,15 @@ export interface CerebroSettings {
   workLangSet: boolean;
   /** Nivel con que se ve una ficha que no tiene el suyo (ver src/lib/privacy.ts). null = el de siempre según el cerebro. */
   visibilidadPorDefecto: 'public' | 'private' | 'confidential' | null;
+  /** Motor de eventos (Jev decide, el modelo escribe, se reparte a todas las fichas que tocó). Apagado por defecto hasta pasar el banco de casos. */
+  motorEventos: boolean;
 }
 const dir = (vaultPath: string) => path.join(path.dirname(path.resolve(vaultPath)), 'dots-sleep', 'cerebro');
 const file = (vaultPath: string) => path.join(dir(vaultPath), 'settings.json');
 export const cerebroDir = dir;
 export function defaults(): CerebroSettings {
   const m = process.env.OLLAMA_MODEL?.trim() || 'gemma4';
-  return { models: { rapido: m, grande: process.env.OLLAMA_MODEL_LARGE?.trim() || m }, auto: { agenda: true, novedades: true, contactos: false, cifras: false }, mode: 'mixto', bigTouch: 10, bigCreate: 5, agentCanApprove: false, threshold: 0.6, jevRequired: false, jevMinConfidence: 0, politica: {}, workLang: 'es', workLangSet: false, visibilidadPorDefecto: null };
+  return { models: { rapido: m, grande: process.env.OLLAMA_MODEL_LARGE?.trim() || m }, auto: { agenda: true, novedades: true, contactos: false, cifras: false }, mode: 'mixto', bigTouch: 10, bigCreate: 5, agentCanApprove: false, threshold: 0.6, jevRequired: false, jevMinConfidence: 0, politica: {}, workLang: 'es', workLangSet: false, visibilidadPorDefecto: null, motorEventos: false };
 }
 export function loadSettings(vaultPath: string): CerebroSettings {
   const d = defaults();
@@ -54,7 +56,7 @@ export function loadSettings(vaultPath: string): CerebroSettings {
     const auto = Object.fromEntries(AUTO_KINDS.map(k => [k, all !== null ? all : typeof s?.auto?.[k] === 'boolean' ? s.auto[k] : d.auto[k]])) as Record<AutoKind, boolean>;
     const on = AUTO_KINDS.filter(k => auto[k]).length;
     return { models: { rapido: str(s?.models?.rapido, d.models.rapido), grande: str(s?.models?.grande, d.models.grande) }, auto, mode: on === AUTO_KINDS.length ? 'auto' : on === 0 ? 'proponer' : 'mixto',
-      bigTouch: num(s?.bigTouch, d.bigTouch, 1, 500), bigCreate: num(s?.bigCreate, d.bigCreate, 1, 500), agentCanApprove: s?.agentCanApprove === true, threshold: s?.thresholdSet ? num(s?.threshold, d.threshold, 0.3, 1) : d.threshold, jevRequired: s?.jevRequired === true, jevMinConfidence: num(s?.jevMinConfidence, d.jevMinConfidence, 0, 0.95), politica: Object.fromEntries(POLICY_CATEGORIES.filter(k => s?.politica?.[k] === 'avisar' || s?.politica?.[k] === 'esperar').map(k => [k, s.politica[k]])) as CerebroSettings['politica'], workLang: s?.workLang === 'en' ? 'en' : 'es', workLangSet: s?.workLang === 'en' || s?.workLang === 'es', visibilidadPorDefecto: ['public', 'private', 'confidential'].includes(s?.visibilidadPorDefecto) ? s.visibilidadPorDefecto : null };
+      bigTouch: num(s?.bigTouch, d.bigTouch, 1, 500), bigCreate: num(s?.bigCreate, d.bigCreate, 1, 500), agentCanApprove: s?.agentCanApprove === true, threshold: s?.thresholdSet ? num(s?.threshold, d.threshold, 0.3, 1) : d.threshold, jevRequired: s?.jevRequired === true, jevMinConfidence: num(s?.jevMinConfidence, d.jevMinConfidence, 0, 0.95), politica: Object.fromEntries(POLICY_CATEGORIES.filter(k => s?.politica?.[k] === 'avisar' || s?.politica?.[k] === 'esperar').map(k => [k, s.politica[k]])) as CerebroSettings['politica'], workLang: s?.workLang === 'en' ? 'en' : 'es', workLangSet: s?.workLang === 'en' || s?.workLang === 'es', visibilidadPorDefecto: ['public', 'private', 'confidential'].includes(s?.visibilidadPorDefecto) ? s.visibilidadPorDefecto : null, motorEventos: s?.motorEventos === true };
   } catch { return d; }
 }
 export function saveSettings(vaultPath: string, patch: Record<string, unknown>): CerebroSettings {

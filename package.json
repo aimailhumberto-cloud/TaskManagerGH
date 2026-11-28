@@ -61,6 +61,7 @@
     "test:conexion": "tsx scripts/test-conexion.ts",
     "test:otros-cerebros": "tsx scripts/test-otros-cerebros.ts",
     "test:privacidad": "tsx scripts/test-privacidad.ts",
+    "test:motor-eventos": "tsx scripts/test-motor-eventos.ts",
     "test:store-check": "tsx scripts/test-store-check.ts",
     "test:rescate": "tsx scripts/test-rescate.ts",
     "test:panel": "tsx scripts/test-panel.ts",

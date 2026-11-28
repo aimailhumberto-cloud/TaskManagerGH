@@ -8,6 +8,7 @@
  * La lógica de cada paso es pura (recibe los casos y el grafo) para poder probarla sin red ni modelos.
  */
 import * as fs from 'fs';
+import { leerEventos } from './eventos/evento';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { serializeNote, readNoteStrict } from '../vaultFiles';
@@ -168,6 +169,17 @@ export function morningText(d: Digest, a: Audit): string {
   return L.join('\n');
 }
 
+/** «Ayer se repartieron 3 eventos a 9 fichas (2 esperan aprobación). Detalle en la memoria del día.» */
+export function eventosDelDia(vault: string, day: string): string {
+  const evs = leerEventos(vault, { meses: 2, now: new Date(`${day}T12:00:00Z`) }).filter(e => e.at.slice(0, 10) === day);
+  if (!evs.length) return '';
+  const fichas = new Set(evs.flatMap(e => e.acciones.filter(a => a.estado === 'hecho' && a.ficha).map(a => a.ficha!)));
+  const espera = evs.reduce((n, e) => n + e.acciones.filter(a => a.estado === 'espera').length, 0);
+  const fallo = evs.reduce((n, e) => n + e.acciones.filter(a => a.estado === 'fallo').length, 0);
+  return tw(`Se ${evs.length === 1 ? 'repartió 1 evento' : `repartieron ${evs.length} eventos`} a ${fichas.size} ${fichas.size === 1 ? 'ficha' : 'fichas'}${espera ? ` (${espera} ${espera === 1 ? 'acción espera' : 'acciones esperan'} aprobación)` : ''}${fallo ? `; ${fallo} ${fallo === 1 ? 'falló' : 'fallaron'}` : ''}. El detalle está en la memoria del día ${day}.`,
+    `${evs.length === 1 ? '1 event was' : `${evs.length} events were`} distributed to ${fichas.size} ${fichas.size === 1 ? 'note' : 'notes'}${espera ? ` (${espera} ${espera === 1 ? 'action waits' : 'actions wait'} for approval)` : ''}${fallo ? `; ${fallo} failed` : ''}. Details are in the memory of the day ${day}.`);
+}
+
 export const sessionFile = (day: string) => `${day} - Sesion del dia (Cerebro).md`;
 const CASE_NOTE = (id: string) => `caso-${id}`;
 
@@ -245,7 +257,10 @@ export async function runNight(vault: string, deps: NightDeps, now = new Date())
   try { g = deps.graph(); } catch (e: any) { errores.push(`grafo: ${String(e?.message || e).slice(0, 160)}`); }
   const digest = digestOf(reqs, day, now, avanzados);
   const auditoria = auditEstructura(g.nodes, g.links, structure(), reqs, now);
-  const texto = morningText(digest, auditoria);
+  // Motor de eventos: qué se repartió ayer y a cuántas fichas (para revisar el reparto la primera semana).
+  let lineaEventos = ''; try { lineaEventos = eventosDelDia(vault, day); } catch {}
+  const texto = morningText(digest, auditoria) + (lineaEventos ? `
+${lineaEventos}` : '');
   const sesion = deps.readOnly ? { archivo: `05-Consolidation-Sessions/${sessionFile(day)}`, escrita: false, motivo: 'cerebro de solo lectura' } : writeSession(vault, digest, auditoria, texto, now);
   const summary: NightSummary = { corridaEl: now.toISOString(), dia: day, corridaDia: panamaDay(now), digest, auditoria, texto, sesion, errores };
   try {

@@ -44,6 +44,12 @@ Una sola puerta: POST /api/agent/cerebro. Acciones que puedes usar: ${acciones}.
 - seguimiento: tus pendientes y qué hacer con cada uno.
 - expedienteMd: el expediente al día, con lo que hizo el Cerebro.
 
+## Lo que pasó: un evento que se reparte
+- Cuando cuentas algo que pasó (un correo, una reunión, un acuerdo, un dato), el Cerebro lo guarda UNA vez como evento y lo reparte: la cuenta recibe la novedad completa, cada persona que participó su línea y su «último contacto», lo solo mencionado queda enlazado, y las tareas y reuniones que salen de ahí se crean. Jev decide pieza por pieza; el modelo escribe; todo se deshace junto.
+- Para un correo usa «leer» y, si los tienes, manda el SOBRE: {action:'leer', text:'<el correo entero>', sobre:{asunto, hilo:'<id de la conversación>', de, para:[...], cc:[...], fecha, archivos:[{nombre, enlace:'<link de Drive>', ruta:'<carpeta/archivo>'}]}}. Con el hilo y la ruta, después se puede contestar «¿a qué hilo le respondo?» y «¿dónde está el archivo?».
+- La respuesta trae «evento»: el tema, quién participó, quién solo se mencionó, cada acción con lo que decidió Jev, y «yaSabia» (lo que el Cerebro sabía antes).
+- Al consultar, «lo_que_paso», «hilos_de_correo» y «documentos» vienen de esos eventos.
+
 ## Qué se graba solo y qué espera
 - GUARDAR PRIMERO: lo seguro se guarda ya, en la misma llamada, aunque otra parte del pedido espere. Se graba solo: notas, tareas, agenda y datos de fichas que ya existen, y fichas nuevas completas (persona o empresa con nombre y al menos dos datos). Mira caso.guardado y partial.saved: eso YA está guardado y tiene recibo para deshacer.
 - Espera aprobación de ${p} (solo esa parte, con su motivo en why): borrar, verificar, compartir, cifras si así está en Ajustes, algo dudoso (un nombre ambiguo) o que no cuadra (una fecha, un campo). Lo que depende de algo que espera, espera también. Pedidos grandes, expediente incompleto y modo «proponer» esperan completos.
@@ -110,6 +116,12 @@ One door: POST /api/agent/cerebro. Actions you can use: ${acciones}.
 - parts: if the request had several topics, each topic is a separate case with its id.
 - seguimiento: your follow-up items and what to do with each.
 - expedienteMd: the case file up to date, with what the Brain did.
+
+## What happened: one event, distributed
+- When you report something that happened (an email, a meeting, an agreement, a fact), the Brain stores it ONCE as an event and distributes it: the account gets the full update, each person who took part gets their line and “last contact”, what was only mentioned stays linked, and the tasks and meetings that come out of it are created. Jev decides piece by piece; the model writes; everything is undone together.
+- For an email use “leer” and, if you have them, send the ENVELOPE: {action:'leer', text:'<the whole email>', sobre:{asunto, hilo:'<conversation id>', de, para:[...], cc:[...], fecha, archivos:[{nombre, enlace:'<Drive link>', ruta:'<folder/file>'}]}}. With the thread and the path you can later answer “which thread do I reply in?” and “where is the file?”.
+- The response carries “evento”: the subject, who took part, who was only mentioned, each action with what Jev decided, and “yaSabia” (what the Brain knew before).
+- When looking up, “lo_que_paso”, “hilos_de_correo” and “documentos” come from those events.
 
 ## What is saved on its own and what waits
 - SAVE FIRST: what is certain is saved right away, in the same call, even if another part of the request waits. Saved on its own: notes, tasks, agenda and data of notes that already exist, and complete new notes (a person or company with a name and at least two data points). Look at caso.guardado and partial.saved: that is ALREADY saved and has a receipt to undo.

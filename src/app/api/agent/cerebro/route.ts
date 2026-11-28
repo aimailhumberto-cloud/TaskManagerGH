@@ -40,6 +40,8 @@ const isAgent = () => String(currentBrain()?.actor || '').startsWith('agente');
 const chatWho = () => String(currentBrain()?.actor || 'principal');
 const bad = (error: string, status = 400) => NextResponse.json({ ok: false, error }, { status });
 const SIZES = ['breve', 'normal', 'completo'] as const;
+/** Motor de eventos: el sobre del correo (asunto, hilo, de, para, copia, fecha, archivos) y, SOLO en ensayo, «motor:true» para probarlo aunque esté apagado. */
+const motorIn = (b: any) => ({ ...(b?.sobre && typeof b.sobre === 'object' ? { sobre: b.sobre } : {}), ...(b?.dryRun === true && b?.motor === true ? { motor: true } : {}) });
 const sizeOf = (v: unknown) => (SIZES.includes(v as any) ? v : 'normal') as (typeof SIZES)[number];
 
 /** Idiomas de este pedido: respuesta (el del texto, o el forzado) y trabajo (el del cerebro; si aún no se eligió, el de quien lo usa por primera vez). */
@@ -167,11 +169,11 @@ async function postCore(ctx: NonNullable<ReturnType<typeof currentBrain>>, b: an
     if (text.length > 60000) return bad(tr('El pedido es demasiado largo (máximo 60 000 caracteres). Divídelo.', 'The request is too long (60,000 characters maximum). Split it.'), 413);
     const replaces = typeof (b.reemplaza || b.replaces) === 'string' ? String(b.reemplaza || b.replaces) : undefined;
     if (action === 'pedir') {
-      const v = await pedirVarios({ relacionado: (b as any)._relacionado, text, deep: b.deep === true, dryRun: b.dryRun === true, replaces, md: typeof (b.md ?? b.expediente) === 'string' ? String(b.md ?? b.expediente) : undefined });
+      const v = await pedirVarios({ relacionado: (b as any)._relacionado, text, deep: b.deep === true, dryRun: b.dryRun === true, replaces, ...motorIn(b), md: typeof (b.md ?? b.expediente) === 'string' ? String(b.md ?? b.expediente) : undefined });
       if (v.multi) return NextResponse.json({ ok: true, multi: true, status: 'varios', id: v.parts[0].id, parts: v.parts.map(p => ({ ...p, ...caseExtras(ctx.vaultPath, p, true), message: sayCase(p, b.dryRun === true) })), message: v.message, ...(b.dryRun === true ? {} : caseExtras(ctx.vaultPath)), next: tr('Cada tema es un pedido aparte: mira «parts» y sigue con el id de cada uno (responder, aprobar).', 'Each topic is a separate request: see “parts” and continue with each id (responder, aprobar).') });
       return NextResponse.json({ ...v.one, ok: httpOf(v.one.status) < 400, ...caseExtras(ctx.vaultPath, v.one, b.dryRun === true), message: sayCase(v.one, b.dryRun === true) }, { status: httpOf(v.one.status) });
     }
-    const r = await pedir({ text: typeof b.source === 'string' && b.source.trim() ? `Fuente: ${b.source.trim().slice(0, 200)}\n\n${text}` : text, deep: b.deep === true, dryRun: b.dryRun === true, kind: 'leer' });
+    const r = await pedir({ text: typeof b.source === 'string' && b.source.trim() ? `Fuente: ${b.source.trim().slice(0, 200)}\n\n${text}` : text, deep: b.deep === true, dryRun: b.dryRun === true, kind: 'leer', ...motorIn(b) });
     return NextResponse.json({ ...r, ok: httpOf(r.status) < 400, next: nextOf(r.status) }, { status: httpOf(r.status) });
   }
   if (action === 'responder') {
@@ -201,7 +203,7 @@ async function postCore(ctx: NonNullable<ReturnType<typeof currentBrain>>, b: an
     if (isAgent()) return bad(tr('Los ajustes del Cerebro los cambia una persona en la app.', 'Brain settings are changed by a person in the app.'), 403);
     if (action === 'ajustes') {
       const patch: Record<string, unknown> = {};
-      for (const k of ['models', 'mode', 'auto', 'bigTouch', 'bigCreate', 'agentCanApprove', 'threshold', 'jevRequired', 'jevMinConfidence', 'politica', 'workLang', 'visibilidadPorDefecto']) if (b[k] !== undefined) patch[k] = b[k];
+      for (const k of ['models', 'mode', 'auto', 'bigTouch', 'bigCreate', 'agentCanApprove', 'threshold', 'jevRequired', 'jevMinConfidence', 'politica', 'workLang', 'visibilidadPorDefecto', 'motorEventos']) if (b[k] !== undefined) patch[k] = b[k];
       if (patch.workLang !== undefined && !asLang(patch.workLang)) return bad(tr("workLang debe ser 'es' o 'en'.", "workLang must be 'es' or 'en'."));
       return NextResponse.json({ ok: true, settings: saveSettings(ctx.vaultPath, patch) });
     }
