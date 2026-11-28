@@ -63,6 +63,7 @@ export async function motorEventos(input: {
   // Papel de cada ficha: participó (recibe su línea), mencionada (solo queda enlazada en el evento), o no aplica.
   const all = [...p.entidades, ...extra];
   const papel = (e: Entidad) => { if (e.via === 'sobre') return 'participo'; // está en De / Para / CC (o es su empresa): participó, lo dice el correo
+    if (e.type === 'person' && (dec.datoNuevo[e.id] ?? 0) >= UMBRAL.dato) return 'participo'; // si el texto trae un dato nuevo de alguien, el texto es sobre esa persona
     const r = dec.papeles[e.id]; if (!r) return extra.includes(e) ? 'participo' : 'mencionado'; if (r.papel === 'participo' && r.seguridad >= UMBRAL.papel) return 'participo'; if (r.papel === 'no_aplica' && r.seguridad >= UMBRAL.papel) return 'no_aplica'; return 'mencionado'; };
   const vivos = all.filter(e => papel(e) !== 'no_aplica');
   // Tema: el que dijo Jev; si dudó, la primera cuenta o empresa que participó; si no, la primera ficha que participó.
