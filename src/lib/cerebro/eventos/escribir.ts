@@ -16,7 +16,7 @@ export interface Encargo {
   lineas: EncargoLinea[];
   estados: { id: string; nombre: string }[];
   campos: { id: string; nombre: string }[];
-  compromisos: { k: string; tipo: 'tarea' | 'reunion' | 'proximo_paso'; frase: string; fecha: string }[];
+  compromisos: { k: string; tipo: 'tarea' | 'reunion' | 'proximo_paso' | 'seguimiento'; frase: string; fecha: string }[];
   nuevas: { k: string; nombre: string; correo: string }[];
 }
 export interface Escrito {
@@ -54,7 +54,7 @@ function prompt(texto: string, enc: Encargo, en: boolean): string {
   };
   if (enc.estados.length) want.estados = Object.fromEntries(enc.estados.map(e => [e.id, en ? `the current situation of ${e.nombre} after this, max 2 short sentences` : `cómo queda hoy ${e.nombre} después de esto, máximo 2 frases cortas`]));
   if (enc.campos.length) want.campos = Object.fromEntries(enc.campos.map(c => [c.id, en ? `only the data about ${c.nombre} that the text gives, as an object with these keys if present: email_primary, phone_mobile, phone_office_ext, whatsapp, job_title` : `solo los datos de ${c.nombre} que trae el texto, como objeto con estas llaves si aparecen: email_primary, phone_mobile, phone_office_ext, whatsapp, job_title`]));
-  if (enc.compromisos.length) want.titulos = Object.fromEntries(enc.compromisos.map(c => [c.k, en ? `short title (max 10 words) for the ${c.tipo === 'reunion' ? 'meeting' : c.tipo === 'tarea' ? 'task' : 'next step'}: "${c.frase.slice(0, 160)}"` : `título corto (máximo 10 palabras) para la ${c.tipo === 'reunion' ? 'reunión' : c.tipo === 'tarea' ? 'tarea' : 'próximo paso'}: «${c.frase.slice(0, 160)}»`]));
+  if (enc.compromisos.length) want.titulos = Object.fromEntries(enc.compromisos.map(c => [c.k, en ? `short title (max 10 words) for the ${c.tipo === 'reunion' ? 'meeting' : c.tipo === 'tarea' ? 'task' : c.tipo === 'seguimiento' ? 'follow-up (start with who has to do it)' : 'next step'}: "${c.frase.slice(0, 160)}"` : `título corto (máximo 10 palabras) para ${c.tipo === 'reunion' ? 'la reunión' : c.tipo === 'tarea' ? 'la tarea' : c.tipo === 'seguimiento' ? 'el seguimiento (empieza por quién lo tiene que hacer)' : 'el próximo paso'}: «${c.frase.slice(0, 160)}»`]));
   if (enc.nuevas.length) want.cargos = Object.fromEntries(enc.nuevas.map(n => [n.k, en ? `job title of ${n.nombre} if the text says it, else ""` : `cargo de ${n.nombre} si el texto lo dice; si no, ""`]));
   return (en ? `TEXT (${enc.tipo}, source: ${enc.fuente}; main subject: ${enc.tema}):\n"""\n${texto}\n"""\n\nReturn ONLY a JSON object with exactly these keys:\n` : `TEXTO (${enc.tipo}, fuente: ${enc.fuente}; tema principal: ${enc.tema}):\n"""\n${texto}\n"""\n\nDevuelve SOLO un objeto JSON con exactamente estas llaves:\n`) + JSON.stringify(want, null, 1);
 }

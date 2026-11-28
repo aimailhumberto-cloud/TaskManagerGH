@@ -48,6 +48,7 @@ Una sola puerta: POST /api/agent/cerebro. Acciones que puedes usar: ${acciones}.
 - Cuando cuentas algo que pasó (un correo, una reunión, un acuerdo, un dato), el Cerebro lo guarda UNA vez como evento y lo reparte: la cuenta recibe la novedad completa, cada persona que participó su línea y su «último contacto», lo solo mencionado queda enlazado, y las tareas y reuniones que salen de ahí se crean. Jev decide pieza por pieza; el modelo escribe; todo se deshace junto.
 - Para un correo usa «leer» y, si los tienes, manda el SOBRE: {action:'leer', text:'<el correo entero>', sobre:{asunto, hilo:'<id de la conversación>', de, para:[...], cc:[...], fecha, archivos:[{nombre, enlace:'<link de Drive>', ruta:'<carpeta/archivo>'}]}}. Con el hilo y la ruta, después se puede contestar «¿a qué hilo le respondo?» y «¿dónde está el archivo?».
 - La respuesta trae «evento»: el tema, quién participó, quién solo se mencionó, cada acción con lo que decidió Jev, y «yaSabia» (lo que el Cerebro sabía antes).
+- Tu persona (la dueña del cerebro) no recibe una línea en su ficha solo por ir en De, Para o CC. Lo que le piden o le toca hacer sale como SU tarea (prioridad alta, con quién la pidió) y «paraPersona» empieza con «Tarea para ti: …»; lo que quedó en hacer otra persona no es tarea suya: queda como próximo paso de la cuenta y en «evento.pendientes» (quien: 'otro').
 - Al consultar, «lo_que_paso», «hilos_de_correo» y «documentos» vienen de esos eventos.
 
 ## Imágenes de las fichas (lo único que escribes directo)
@@ -127,6 +128,7 @@ One door: POST /api/agent/cerebro. Actions you can use: ${acciones}.
 - When you report something that happened (an email, a meeting, an agreement, a fact), the Brain stores it ONCE as an event and distributes it: the account gets the full update, each person who took part gets their line and “last contact”, what was only mentioned stays linked, and the tasks and meetings that come out of it are created. Jev decides piece by piece; the model writes; everything is undone together.
 - For an email use “leer” and, if you have them, send the ENVELOPE: {action:'leer', text:'<the whole email>', sobre:{asunto, hilo:'<conversation id>', de, para:[...], cc:[...], fecha, archivos:[{nombre, enlace:'<Drive link>', ruta:'<folder/file>'}]}}. With the thread and the path you can later answer “which thread do I reply in?” and “where is the file?”.
 - The response carries “evento”: the subject, who took part, who was only mentioned, each action with what Jev decided, and “yaSabia” (what the Brain knew before).
+- Your person (the owner of the brain) does not get a line on their record just for being in From, To or CC. What they are asked or have to do becomes THEIR task (high priority, with who asked) and “paraPersona” starts with “Tarea para ti: …”; what someone else committed to is not their task: it becomes the account's next step and goes in “evento.pendientes” (quien: 'otro').
 - When looking up, “lo_que_paso”, “hilos_de_correo” and “documentos” come from those events.
 
 ## Note images (the only thing you write directly)

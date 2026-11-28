@@ -13,6 +13,7 @@ async function main() {
   for (const f of FILES) { fs.mkdirSync(path.dirname(path.join(vault, f)), { recursive: true }); fs.copyFileSync(path.join(REPO, 'vault', f), path.join(vault, f)); }
   // Dos Richard, para la pregunta de identidad.
   for (const [id, nm] of [['person-richard-bailey', 'Richard Bailey'], ['person-richard-williams', 'Richard Williams']]) fs.writeFileSync(path.join(vault, '01-Internal-Clients', `Person - ${nm}.md`), `---\nid: ${id}\ntitle: "Person: ${nm}"\ntype: person\n---\n# ${nm}\n`);
+  process.env.LOCAL_ACCOUNTS_FILE = path.join(root, 'accounts', 'accounts.json');
   process.env.SMJ_VAULT_PATH = vault; process.env.OLLAMA_API_KEY = 'llave-ollama-de-prueba'; process.env.TYPESAFE_API_KEY = 'llave-jev-de-prueba';
   process.chdir(root);
   const E = await import('../src/lib/cerebro/engine');
@@ -41,7 +42,7 @@ File: https://drive.google.com/file/d/abc123/Annex_C.pdf
 Regards, Jenna`;
 
   // ---- Simulación de Jev y del modelo ----
-  const cfg = { jevDown: false, ambConf: 0.5, ambPick: 'o0', writer: true, calls: { jev: 0, writer: 0 } };
+  const cfg = { jevDown: false, ambConf: 0.5, ambPick: 'o0', writer: true, calls: { jev: 0, writer: 0 }, states: [] as string[], asked: [] as string[] };
   const PART = ['Jenna Hector', 'Humberto Bouche', 'Olivia Rampersad', 'Morgan Williams'];
   const answer = (id: string, q: any, state: string) => {
     const ins = String(q.instructions || ''); const crit = q.criteria || {};
@@ -56,7 +57,8 @@ Regards, Jenna`;
     if (id === 'sensible') return { type: 'choice', choice: 'abierta', confidence: 0.9 };
     if (/^e\d+p$/.test(id)) { const who = PART.find(n => ins.includes(n)); return { type: 'choice', choice: who ? 'participo' : /Clint|Richard/.test(ins) ? 'mencionado' : 'no_aplica', confidence: 0.85 }; }
     if (/^a\d+$/.test(id)) return { type: 'choice', choice: cfg.ambPick, confidence: cfg.ambConf };
-    if (/^c\d+t$/.test(id)) return { type: 'choice', choice: /forecast/.test(ins) ? 'tarea_nueva' : 'nada', confidence: 0.85 };
+    if (/^c\d+t$/.test(id)) return { type: 'choice', choice: /forecast|price list/.test(ins) ? 'tarea_nueva' : 'nada', confidence: 0.85 };
+    if (/^c\d+q$/.test(id)) return { type: 'choice', choice: /price list/.test(ins) ? 'otro' : 'dueno', confidence: 0.85 };
     if (/^c\d+f$/.test(id)) { const k = Object.keys(crit).find(k => /Morgan Williams/.test(crit[k])) || Object.keys(crit)[0]; return { type: 'choice', choice: k, confidence: 0.8 }; }
     if (/^c\d+x$/.test(id)) return { type: 'choice', choice: 'ninguna', confidence: 0.9 };
     return { type: 'choice', choice: Object.keys(crit)[0], confidence: 0.9 };
@@ -67,6 +69,7 @@ Regards, Jenna`;
     const u = String(url); const b = init?.body ? JSON.parse(String(init.body)) : {};
     if (u.includes('typesafe')) {
       cfg.calls.jev++; if (cfg.jevDown) return json({ error: 'caído' }, 500);
+      cfg.states.push(String(b.state)); for (const q of Object.values(b.questions) as any[]) cfg.asked.push(`${q.instructions || ''} ${JSON.stringify(q.criteria || {})}`);
       return json({ model: 'jev-simulado', answers: Object.fromEntries(Object.entries(b.questions).map(([id, q]) => [id, answer(id, q, String(b.state))])), usage: { input_tokens: 10, output_tokens: 2 } });
     }
     if (u.includes('ollama.com')) {
@@ -78,7 +81,7 @@ Regards, Jenna`;
         for (const k of Object.keys(want.lineas || {})) out.lineas[k] = `Línea para ${k}: recibió el Anexo C.`;
         for (const k of Object.keys(want.estados || {})) out.estados[k] = 'Revisando volúmenes 2027 del Anexo C.';
         for (const k of Object.keys(want.campos || {})) out.campos[k] = { email_primary: 'humbertobouche@smjaleel.com', job_title: 'Gerente Inventado' };
-        for (const k of Object.keys(want.titulos || {})) out.titulos[k] = 'Enviar forecast revisado';
+        for (const k of Object.keys(want.titulos || {})) out.titulos[k] = /price list/.test(want.titulos[k]) ? 'Jenna envía la lista de precios' : 'Enviar forecast revisado';
         for (const k of Object.keys(want.cargos || {})) out.cargos[k] = '';
         return json({ message: { content: JSON.stringify(out) }, model: 'gemma-simulado', prompt_eval_count: 100, eval_count: 50 });
       }
@@ -174,6 +177,34 @@ Regards, Jenna`;
     t('9b por su alias «Anna Pruebas»', ids('Anna Pruebas aprobó el presupuesto.').includes('person-ana-prueba'));
     t('9c «Hector» suelto no es Jenna Hector', !ids('Hector dijo algo del forecast.').includes('person-jenna-hector'));
     t('9d el dominio con el nombre de la empresa la reconoce', ids(['From: Fulano Nuevo <fn@morganwilliams.ca>', 'To: Humberto Bouche <hb@smjaleel.com>', '', 'hola'].join('\n')).includes('dist-morgan-williams'));
+    // ---------- 10. El dueño del cerebro: sin línea por estar en copia; lo que le piden es SU tarea; lo de otros, seguimiento ----------
+    const { createAccount } = await import('../src/lib/localAccounts');
+    const { caseOf } = await import('../src/lib/cerebro/cases');
+    const { fichaDelDueno } = await import('../src/lib/cerebro/eventos/dueno');
+    for (const [f, c] of [[HB, before.hb], [MW, before.mw], [JENNA, before.jenna], [CLINT, before.clint]]) fs.writeFileSync(path.join(vault, f), c); cfg.ambConf = 0.5; // la sección 8 le cambió el correo a la ficha de prueba
+    t('10a sin cuenta no hay dueño reconocido', fichaDelDueno() === null);
+    createAccount({ email: 'humberto.bouche@smjaleel.com', name: 'HB', role: 'Owner', password: 'Clave-larga-123', createdBy: 'setup' });
+    t('10b la ficha del dueño se reconoce por el correo de su cuenta', fichaDelDueno()?.id === 'person-humberto-bouche', JSON.stringify(fichaDelDueno()));
+    Set_.saveSettings(vault, { motorEventos: true, auto: { contactos: true, novedades: true } });
+    const hbAntes = read(HB); cfg.states = []; cfg.asked = [];
+    const MAIL2 = MAIL.replace('Regards, Jenna', `I will send you the updated price list by el ${FUT_TXT}.\nRegards, Jenna`);
+    const d: any = await E.pedir({ text: MAIL2, kind: 'leer' });
+    const plan2 = (d.plan || []).join(' | ');
+    t('10c el correo se aplicó', d.status === 'aplicado', `${d.status} ${d.message}`);
+    t('10d Humberto (dueño, en Para) NO recibe línea ni cambios en su ficha', !d.ops.some((o: any) => o.args?.ficha === 'person-humberto-bouche') && read(HB) === hbAntes, plan2);
+    t('10e Jenna y Olivia sí reciben su línea', ['person-jenna-hector', 'person-olivia-rampersad'].every(id => d.ops.some((o: any) => o.name === 'registrar_novedad' && o.args.ficha === id)), plan2);
+    const tareaHB = d.ops.find((o: any) => o.name === 'crear_tarea' && /forecast/i.test(o.args.titulo));
+    t('10f lo que le piden a Humberto es SU tarea: alta, con quién la pidió', tareaHB?.args.prioridad === 'High' && /Tarea para Humberto Bouche\. Te la pidió Jenna Hector en el correo «Annex C volumes 2027»/.test(tareaHB?.args.nota || ''), JSON.stringify(tareaHB?.args));
+    t('10g lo que Jenna quedó en hacer NO es tarea de Humberto', !d.ops.some((o: any) => o.name === 'crear_tarea' && /precios|price/i.test(o.args.titulo)), plan2);
+    t('10h es el próximo paso de Morgan Williams, con su fecha', d.ops.some((o: any) => o.name === 'registrar_novedad' && o.args.ficha === 'dist-morgan-williams' && /lista de precios/.test(o.args.proximo_paso || '') && o.args.proximo_paso_fecha === FUT), plan2);
+    t('10i el evento guarda lo pendiente: lo suyo y lo de otros', d.evento?.pendientes?.some((x: any) => x.quien === 'dueno' && /forecast/i.test(x.titulo)) && d.evento?.pendientes?.some((x: any) => x.quien === 'otro' && /precios/.test(x.titulo)), JSON.stringify(d.evento?.pendientes));
+    const caso = caseOf(d);
+    t('10j la respuesta corta empieza con su tarea', /^Tarea para ti: «Enviar forecast revisado» para el \d{4}-\d{2}-\d{2}\./.test(caso.paraPersona), caso.paraPersona);
+    t('10k Jev sabe quién es el dueño (para entender «yo» y «tú»)', cfg.states.some(s => /owner_of_this_knowledge_base/.test(s) && /Humberto Bouche/.test(s)), '');
+    t('10l a Jev no se le pregunta por el papel, los datos ni la situación del dueño', !cfg.asked.some(q => /role of "Humberto Bouche"|situation of "Humberto Bouche"|data about Humberto Bouche/.test(q)), cfg.asked.filter(q => /Humberto/.test(q)).join(' || ').slice(0, 400));
+    t('10m Humberto no es candidato a tema', !cfg.asked.some(q => /main subject/.test(q) && /Humberto Bouche/.test(q)), cfg.asked.filter(q => /main subject/.test(q)).join(' || ').slice(0, 300));
+    t('10o el que solo se mencionó y el dueño no salen como aviso «no lo menciona»', !caso.porConfirmar.some((x: string) => /Humberto Bouche|Clint Villafana/.test(x)), JSON.stringify(caso.porConfirmar));
+    t('10n la tarea quedó en la ficha de Morgan Williams, con prioridad alta y su nota', /Enviar forecast revisado/.test(read(MW)) && /priority: High/.test(read(MW)) && /Te la pidió Jenna Hector/.test(read(MW)), '');
   } finally { globalThis.fetch = real; process.chdir(REPO); }
   console.log(`\n${ok} bien, ${bad} mal`); if (bad) process.exit(1);
 }

@@ -70,7 +70,7 @@ export function caseOf(r: CerebroRequest, opts: { canApprove?: boolean } = {}): 
     ...(pregunta ? { pregunta } : {}), ...(r.status === 'pendiente' && r.why ? { motivo: r.why } : {}), ...(r.changeId ? { deshacer: r.changeId } : {}),
     ...(r.decidedBy ? { decididoPor: `${r.decidedBy}${r.decidedVia ? ` (${r.decidedVia})` : ''}${r.approvalWords ? ` — «${r.approvalWords}»` : ''}` } : {}), ...(r.replacedBy ? { reemplazadoPor: r.replacedBy } : {}),
     texto, ahora,
-    paraPersona: paraPersona({ estado, guardado, esperando, noGuardado, porConfirmar, pregunta, why: r.why, deshacer: !!(r.changeId || r.partial?.changeId), parcial: !!r.partial?.saved?.length }),
+    paraPersona: paraPersona({ estado, guardado, esperando, noGuardado, porConfirmar, pregunta, why: r.why, deshacer: !!(r.changeId || r.partial?.changeId), parcial: !!r.partial?.saved?.length, paraTi: (r.evento?.pendientes || []).filter(x => x.quien === 'dueno' && guardado.some(g => g.includes(x.titulo))).map(x => `«${x.titulo}»${x.vence ? tr(` para el ${x.vence}`, ` due ${x.vence}`) : ''}`) }),
   };
 }
 
@@ -89,7 +89,7 @@ const some = (a: string[], n = 3) => {
   const c = a.map(x => limpio(x)).filter(Boolean);
   return c.length > n ? [...c.slice(0, n), tr(`y ${c.length - n} más`, `and ${c.length - n} more`)].join('; ') : c.join('; ');
 };
-interface ShortIn { estado: CaseState; guardado: string[]; esperando: string[]; noGuardado: string[]; porConfirmar: string[]; pregunta?: string; why?: string; deshacer: boolean; parcial: boolean }
+interface ShortIn { estado: CaseState; guardado: string[]; esperando: string[]; noGuardado: string[]; porConfirmar: string[]; pregunta?: string; why?: string; deshacer: boolean; parcial: boolean; paraTi?: string[] }
 /** La respuesta corta para la persona: qué pasó, qué falta y si se puede deshacer. Nunca más de 4 líneas. */
 export function paraPersona(c: ShortIn): string {
   const L: string[] = [];
@@ -101,6 +101,8 @@ export function paraPersona(c: ShortIn): string {
     L.push(tr(`Falta tu visto bueno para: ${some(c.esperando, 2)}.`, `Waiting for your approval: ${some(c.esperando, 2)}.`));
     if (c.why) L.push(tr(`Motivo: ${limpio(c.why, 140)}`, `Why: ${limpio(c.why, 140)}`));
   } else {
+    // Lo que te toca hacer va primero: es lo que no se puede perder entre lo guardado.
+    if (c.paraTi?.length && c.guardado.length) L.push(tr(`Tarea para ti: ${c.paraTi.slice(0, 2).join('; ')}.`, `Task for you: ${c.paraTi.slice(0, 2).join('; ')}.`));
     if (c.guardado.length) L.push(tr(`Guardado: ${some(c.guardado)}.`, `Saved: ${some(c.guardado)}.`));
     else L.push(c.noGuardado.length ? tr(`No se guardó nada: ${some(c.noGuardado, 2)}.`, `Nothing was saved: ${some(c.noGuardado, 2)}.`) : tr('No se guardó nada.', 'Nothing was saved.'));
     if (c.noGuardado.length && c.guardado.length) L.push(tr(`No se guardó: ${some(c.noGuardado, 2)}.`, `Not saved: ${some(c.noGuardado, 2)}.`));

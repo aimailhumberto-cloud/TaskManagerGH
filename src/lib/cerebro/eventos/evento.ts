@@ -23,6 +23,8 @@ export interface Evento {
   participantes: { id: string; title: string; papel: 'principal' | 'participo'; seguridad?: number }[];
   mencionados: { id: string; title: string }[];
   correo: Correo | null; archivos: Enlace[]; cifras: { texto: string; guardar: number | null }[];
+  /** Lo que quedó por hacer: lo del dueño del cerebro (su tarea) y lo que deben otros (seguimiento). */
+  pendientes?: { titulo: string; vence?: string; quien: 'dueno' | 'otro' }[];
   sensible?: string; acciones: Accion[]; changeId?: string; modelo?: string;
   uso?: { inputTokens: number; outputTokens: number; ms: number };
   jev: { llamadas: number; ms: number; fallas: string[] };

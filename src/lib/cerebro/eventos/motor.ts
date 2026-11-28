@@ -8,7 +8,8 @@
  * Si Jev no está, si no se reconoce ninguna ficha o si el motor está apagado en Ajustes, devuelve «orden» y todo sigue como hoy.
  */
 import { desarmar, empresaDeDominio, fechas as fechasDe, type Sobre, type Piezas, type Entidad } from './piezas';
-import { decidir, UMBRAL, candidatasTema, type Decisiones, type TareaCandidata } from './decidir';
+import { decidir, UMBRAL, candidatasTema, sinDueno, type Decisiones, type TareaCandidata, type DuenoJev } from './decidir';
+import { fichaDelDueno } from './dueno';
 import { escribir, type Encargo } from './escribir';
 import { nuevoIdEvento, type Evento } from './evento';
 import { validateOp, describeOp, type Op } from '../ops';
@@ -18,7 +19,9 @@ import type { DecisionProvider } from '../../decisionEngine';
 import { tr } from '../../reqLang';
 
 export type MotorSalida =
-  | { ruta: 'evento'; ops: Op[]; supuso: string[]; evento: Evento; jevDe: Map<Op, string>; yaSabia: string; preguntar?: undefined }
+  | { ruta: 'evento'; ops: Op[]; supuso: string[]; evento: Evento; jevDe: Map<Op, string>; yaSabia: string; preguntar?: undefined;
+      /** Lo que le toca hacer al dueño del cerebro (sale como SU tarea) y lo que deben otros (seguimiento, no es pendiente suyo). */
+      paraTi: { titulo: string; vence?: string }[]; deOtros: { titulo: string; vence?: string }[] }
   | { ruta: 'evento'; preguntar: string; ops?: undefined }
   | { ruta: 'orden' | 'sin_jev' | 'nada'; motivo: string };
 
@@ -37,6 +40,8 @@ export function estadoActualDe(id: string): string {
 export async function motorEventos(input: {
   texto: string; leer: boolean; by: string; caseId: string; hoy: string; s: CerebroSettings; lang: 'es' | 'en';
   sobre?: Sobre; roundDone: boolean; force?: boolean; provider?: DecisionProvider | null;
+  /** La ficha del dueño del cerebro; si no se da, se busca por el correo de su cuenta. null = no hay. */
+  dueno?: DuenoJev | null;
 }): Promise<MotorSalida> {
   if (!input.force && !input.s.motorEventos) return { ruta: 'orden', motivo: tr('motor de eventos apagado en Ajustes', 'event engine off in Settings') };
   if (!input.leer && ORDEN_RE.test(input.texto)) return { ruta: 'orden', motivo: tr('es una orden', 'it is an instruction') };
@@ -46,8 +51,9 @@ export async function motorEventos(input: {
   if (!p.entidades.length && !p.nuevas.length) return { ruta: 'nada', motivo: tr('no reconocí ninguna ficha', 'I recognized no note') };
   const ids = new Set(p.entidades.map(e => e.id));
   const tareas: TareaCandidata[] = getUnifiedBrainTasks().tasks.filter((t: any) => !t.isCompleted && t.sourceNodeId && ids.has(t.sourceNodeId)).slice(0, 6).map((t: any) => ({ id: t.id, title: String(t.title), due: t.dueDate || null, ficha: t.sourceNodeId }));
-  // 3. Jev decide
-  const dec: Decisiones | null = await decidir(p, { texto, leer: input.leer, hoy: input.hoy, tareas, provider: input.provider });
+  // 3. Jev decide (sabiendo quién es el dueño del cerebro: «yo» o «tú» en el texto)
+  const dueno = input.dueno !== undefined ? input.dueno : fichaDelDueno();
+  const dec: Decisiones | null = await decidir(p, { texto, leer: input.leer, hoy: input.hoy, tareas, provider: input.provider, dueno });
   if (!dec) return { ruta: 'sin_jev', motivo: tr('Jev no respondió', 'Jev did not answer') };
   if (!input.leer && (dec.tipo?.valor === 'orden' || (dec.tipo?.seguridad ?? 0) < UMBRAL.ruta)) return { ruta: 'orden', motivo: tr(`Jev: es una orden (${pct(dec.tipo?.seguridad)})`, `Jev: it is an instruction (${pct(dec.tipo?.seguridad)})`) };
   const supuso: string[] = []; const jevDe = new Map<Op, string>();
@@ -62,13 +68,14 @@ export async function motorEventos(input: {
   for (const d of p.desconocidas) supuso.push(tr(`«${d}» no tiene ficha: quedó solo en el resumen.`, `“${d}” has no record: it stays only in the summary.`));
   // Papel de cada ficha: participó (recibe su línea), mencionada (solo queda enlazada en el evento), o no aplica.
   const all = [...p.entidades, ...extra];
-  const papel = (e: Entidad) => { if (e.via === 'sobre') return 'participo'; // está en De / Para / CC (o es su empresa): participó, lo dice el correo
+  const papel = (e: Entidad) => { if (dueno && e.id === dueno.id) return 'mencionado'; // el dueño va en casi todo: queda enlazado en el evento, sin línea en su ficha
+    if (e.via === 'sobre') return 'participo'; // está en De / Para / CC (o es su empresa): participó, lo dice el correo
     if (e.type === 'person' && (dec.datoNuevo[e.id] ?? 0) >= UMBRAL.dato) return 'participo'; // si el texto trae un dato nuevo de alguien, el texto es sobre esa persona
     const r = dec.papeles[e.id]; if (!r) return extra.includes(e) ? 'participo' : 'mencionado'; if (r.papel === 'participo' && r.seguridad >= UMBRAL.papel) return 'participo'; if (r.papel === 'no_aplica' && r.seguridad >= UMBRAL.papel) return 'no_aplica'; return 'mencionado'; };
   const vivos = all.filter(e => papel(e) !== 'no_aplica');
   // Tema: el que dijo Jev; si dudó, la primera cuenta o empresa que participó; si no, la primera ficha que participó.
   let tema = dec.tema && dec.tema.seguridad >= UMBRAL.tema ? vivos.find(e => e.id === dec.tema!.id) : undefined;
-  if (!tema) tema = candidatasTema(vivos.filter(e => papel(e) === 'participo'))[0] || candidatasTema(vivos)[0];
+  if (!tema) tema = candidatasTema(vivos.filter(e => papel(e) === 'participo'))[0] || candidatasTema(sinDueno(vivos, dueno))[0];
   if (!tema) return { ruta: 'nada', motivo: tr('ninguna ficha reconocida aplica', 'no recognized note applies') };
   const participantes = vivos.filter(e => e.id !== tema!.id && papel(e) === 'participo');
   const mencionados = vivos.filter(e => e.id !== tema!.id && papel(e) === 'mencionado');
@@ -80,9 +87,15 @@ export async function motorEventos(input: {
   const estados = [tema, ...participantes].filter(e => (dec.cambiaEstado[e.id] ?? 0) >= UMBRAL.estado).map(e => ({ id: e.id, nombre: e.title }));
   const conDato = [...participantes, ...mencionados, tema].filter(e => e.type === 'person' && (dec.datoNuevo[e.id] ?? 0) >= UMBRAL.dato);
   const compromisos: Encargo['compromisos'] = []; const mover: { tarea: string; vence: string; frase: string; seg: number }[] = [];
+  // Quién lo tiene que hacer (Jev): el dueño → SU tarea (alta, avisada en la respuesta); otra persona → seguimiento, no pendiente suyo.
+  const mio = new Set<string>();
   p.compromisos.forEach((cm, i) => {
     const d = dec.compromisos[i]; if (!d?.tipo) return;
     if (d.seguridad < UMBRAL.compromiso) { supuso.push(tr(`No supe si «${cm.frase.slice(0, 120)}» es una tarea: quedó en el resumen.`, `I could not tell whether “${cm.frase.slice(0, 120)}” is a task: it stays in the summary.`)); return; }
+    const q = d.quien && d.quien.seguridad >= UMBRAL.quien ? d.quien.valor : null;
+    if (d.tipo === 'tarea_nueva' && dueno && q === 'otro') { compromisos.push({ k: `c${i}`, tipo: 'seguimiento', frase: cm.frase, fecha: cm.fecha.iso }); return; }
+    if (d.tipo === 'tarea_nueva' && dueno && q === 'dueno') mio.add(`c${i}`);
+    if (d.tipo === 'tarea_nueva' && dueno && !q) supuso.push(tr(`No supe quién debe hacer «${cm.frase.slice(0, 120)}»: la dejé como tarea normal.`, `I could not tell who has to do “${cm.frase.slice(0, 120)}”: I left it as a normal task.`));
     if (d.tipo === 'tarea_nueva') compromisos.push({ k: `c${i}`, tipo: 'tarea', frase: cm.frase, fecha: cm.fecha.iso });
     else if (d.tipo === 'reunion') compromisos.push({ k: `c${i}`, tipo: 'reunion', frase: cm.frase, fecha: cm.fecha.iso });
     else if (d.tipo === 'proximo_paso' && !compromisos.some(x => x.tipo === 'proximo_paso')) compromisos.push({ k: `c${i}`, tipo: 'proximo_paso', frase: cm.frase, fecha: cm.fecha.iso });
@@ -102,7 +115,8 @@ export async function motorEventos(input: {
   const ops: Op[] = []; const push = (op: Op, jev: string) => { const err = validateOp(op); if (err) { supuso.push(tr(`No incluí «${describeOp(op).slice(0, 140)}»: ${err}`, `I left out “${describeOp(op).slice(0, 140)}”: ${err}`)); return; } ops.push(op); jevDe.set(op, jev); };
   const correoArgs = c ? { ...(c.asunto ? { correo_asunto: c.asunto } : {}), correo_fecha: fecha, ...(c.de ? { correo_de: c.de } : {}) } : {};
   const archivos = p.enlaces.length ? ' ' + tr('Archivos', 'Files') + ': ' + p.enlaces.map(a => `${a.nombre}${a.url ? ` (${a.url})` : a.ruta ? ` (${a.ruta})` : ''}`).join('; ') + '.' : '';
-  const prox = compromisos.find(x => x.tipo === 'proximo_paso');
+  // Próximo paso del tema: el que dijo Jev; si no hay, lo primero que otra persona quedó en hacer (con su fecha).
+  const prox = compromisos.find(x => x.tipo === 'proximo_paso') || compromisos.find(x => x.tipo === 'seguimiento');
   push({ name: 'registrar_novedad', args: { ficha: tema.id, resumen: `${esc.lineas[tema.id] || esc.resumen}${archivos}`.slice(0, 1200), fecha, tipo: TIPO_NOVEDAD[tipo] || 'nota', fuente,
     ...(esc.estados[tema.id] ? { estado_actual: esc.estados[tema.id] } : {}), ...(prox ? { proximo_paso_fecha: prox.fecha, proximo_paso: esc.titulos[prox.k] } : {}), ...correoArgs } },
     tr(`tema principal ${pct(dec.tema?.seguridad)}`, `main subject ${pct(dec.tema?.seguridad)}`));
@@ -125,9 +139,22 @@ export async function motorEventos(input: {
     push({ name: 'crear_ficha', args: { tipo: 'person', nombre: x.n.nombre, campos: { email_primary: x.n.correo, ...(esc.cargos[`w${x.i}`] ? { job_title: esc.cargos[`w${x.i}`] } : {}) }, conectar_con: [{ hacia: x.co!.id, relacion: 'works_at' }], clase: 'documento', fuente } },
       tr(`persona nueva ${pct(x.prob)}`, `new person ${pct(x.prob)}`));
   }
+  const paraTi: { titulo: string; vence?: string }[] = []; const deOtros: { titulo: string; vence?: string }[] = [];
+  // Quién la pidió: el nombre del remitente (sin su correo), el asunto y la fecha; sin correo, de dónde vino.
+  const deQuien = String(c?.de || '').replace(/\s*<[^>]*>/g, '').replace(/^"|"$/g, '').trim() || String(c?.de || '').trim();
+  const pidio = deQuien ? tr(` Te la pidió ${deQuien}${c?.asunto ? ` en el correo «${c.asunto}»` : ''}${c?.fecha ? ` (${c.fecha})` : ''}.`, ` Asked by ${deQuien}${c?.asunto ? ` in the email “${c.asunto}”` : ''}${c?.fecha ? ` (${c.fecha})` : ''}.`) : ` ${fuente}`;
   for (const cm of compromisos) {
     const d = dec.compromisos[Number(cm.k.slice(1))];
-    if (cm.tipo === 'tarea') push({ name: 'crear_tarea', args: { ficha: d?.ficha && vivos.some(e => e.id === d.ficha) ? d.ficha : tema.id, titulo: esc.titulos[cm.k], vence: cm.fecha } }, tr(`tarea ${pct(d?.seguridad)}`, `task ${pct(d?.seguridad)}`));
+    const ficha = d?.ficha && vivos.some(e => e.id === d.ficha) && d.ficha !== dueno?.id ? d.ficha : tema.id;
+    if (cm.tipo === 'tarea' && mio.has(cm.k)) {
+      push({ name: 'crear_tarea', args: { ficha, titulo: esc.titulos[cm.k], vence: cm.fecha, prioridad: 'High', nota: `${tr(`Tarea para ${dueno!.title}.`, `Task for ${dueno!.title}.`)}${pidio}`.trim().slice(0, 400) } },
+        tr(`tarea tuya ${pct(d?.quien?.seguridad)}`, `your task ${pct(d?.quien?.seguridad)}`));
+      if (ops.some(o => o.name === 'crear_tarea' && o.args.titulo === esc.titulos[cm.k])) paraTi.push({ titulo: esc.titulos[cm.k], vence: cm.fecha });
+    } else if (cm.tipo === 'tarea') push({ name: 'crear_tarea', args: { ficha, titulo: esc.titulos[cm.k], vence: cm.fecha } }, tr(`tarea ${pct(d?.seguridad)}`, `task ${pct(d?.seguridad)}`));
+    if (cm.tipo === 'seguimiento') {
+      deOtros.push({ titulo: esc.titulos[cm.k], vence: cm.fecha });
+      if (cm !== prox) supuso.push(tr(`Lo debe hacer otra persona, no es tarea tuya: «${esc.titulos[cm.k]}» (${cm.fecha}). Quedó en el evento.`, `Someone else has to do it, it is not your task: “${esc.titulos[cm.k]}” (${cm.fecha}). It stays in the event.`));
+    }
     if (cm.tipo === 'reunion') {
       const fr = p.compromisos[Number(cm.k.slice(1))]; const con = [...new Set([tema, ...participantes].filter(e => e.type === 'person' || e.id === tema!.id).map(e => e.id))];
       push({ name: 'agendar', args: { titulo: esc.titulos[cm.k], fecha: cm.fecha, ...(fr?.fecha.hora ? { hora: fr.fecha.hora } : {}), con } }, tr(`reunión ${pct(d?.seguridad)}`, `meeting ${pct(d?.seguridad)}`));
@@ -141,7 +168,8 @@ export async function motorEventos(input: {
     tema: { id: tema.id, title: tema.title },
     participantes: [{ id: tema.id, title: tema.title, papel: 'principal', seguridad: dec.tema?.seguridad }, ...participantes.map(e => ({ id: e.id, title: e.title, papel: 'participo' as const, seguridad: dec.papeles[e.id]?.seguridad }))],
     mencionados: mencionados.map(e => ({ id: e.id, title: e.title })), correo: c, archivos: p.enlaces, cifras: p.cifras.map((cf, i) => ({ texto: cf.texto, guardar: dec.cifras[i] })),
+    ...(paraTi.length || deOtros.length ? { pendientes: [...paraTi.map(x => ({ ...x, quien: 'dueno' as const })), ...deOtros.map(x => ({ ...x, quien: 'otro' as const }))] } : {}),
     sensible: dec.sensible?.valor, acciones: [], modelo: esc.modelo, uso: { inputTokens: esc.inputTokens, outputTokens: esc.outputTokens, ms: esc.ms }, jev: { llamadas: dec.llamadas, ms: dec.ms, fallas: dec.fallas },
   };
-  return { ruta: 'evento', ops, supuso, evento, jevDe, yaSabia: estadoActualDe(tema.id) };
+  return { ruta: 'evento', ops, supuso, evento, jevDe, yaSabia: estadoActualDe(tema.id), paraTi, deOtros };
 }

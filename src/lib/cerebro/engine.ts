@@ -37,7 +37,7 @@ export type ReqStatus = 'aplicado' | 'pendiente' | 'sin_cambios' | 'cancelado' |
 export interface CerebroRequest {
   id: string; at: string; by: string; via: string; text: string; status: ReqStatus;
   /** Motor de eventos: lo que se repartió y a quién (resumen; el evento completo vive en eventos/AAAA-MM.jsonl). */
-  evento?: { id: string; tema: string | null; participaron: string[]; mencionados: string[]; acciones: { texto: string; jev?: string }[]; yaSabia?: string; jev: { llamadas: number; ms: number; fallas: string[] }; modelo?: string };
+  evento?: { id: string; tema: string | null; participaron: string[]; mencionados: string[]; acciones: { texto: string; jev?: string }[]; yaSabia?: string; pendientes?: { titulo: string; vence?: string; quien: 'dueno' | 'otro' }[]; jev: { llamadas: number; ms: number; fallas: string[] }; modelo?: string };
   ops: Op[]; plan: string[]; why?: string; results?: string[]; message?: string; changeId?: string;
   model?: string; inputTokens?: number; outputTokens?: number; ms?: number; rounds?: number; confidence?: number | null;
   decidedBy?: string; decidedAt?: string;
@@ -566,6 +566,8 @@ export async function pedir(input: { text: string; deep?: boolean; dryRun?: bool
   const removed = pruneUnnamed(ops, full); const added = completeMeetings(ops, text); supuso.push(...removed, ...added);
   const plan = ops.map(describeOp); const recognized = recognizedOf(ops);
   const obs = inspectPlan(ops, supuso, text, `${full}\n${dialog.map(d => d.a || '').join('\n')}`); if (noMore) obs.avisos.push(tr('Expediente incompleto: quien pidió no tenía más datos. Se siguió con lo que había.', 'Incomplete case file: the requester had no more data. It went on with what there was.'));
+  // En un evento, quien solo se mencionó (y el dueño del cerebro) queda enlazado sin línea a propósito: no es un aviso.
+  if (motorEv) { const sin = motorEv.mencionados.map(m => String(m.title).replace(/^[A-Za-z ]+:\s*/, '')); obs.avisos = obs.avisos.filter(a => !(/pero el plan no lo menciona|but the plan does not mention them/.test(a) && sin.some(n => n && a.includes(n)))); }
   if (noData) for (const q of input.prior?.faltan || []) obs.avisos.push(tr(`Por confirmar (quien pidió no tenía el dato): ${q}`, `To confirm (the requester did not have the data): ${q}`));
   const summary = leer ? summarize(ops, obs) : undefined;
   // Errores que se pueden corregir (fecha que no cuadra con el pedido, campo con nombre inventado): una segunda vuelta con el modelo grande antes de proponer.
@@ -585,7 +587,7 @@ export async function pedir(input: { text: string; deep?: boolean; dryRun?: bool
   const phrase = deletePhrase(ops);
   const gapsLeft = leer ? [] : coverageGaps(ops, text);
   const decision = { accion: d.accion, categoria: d.categoria, guardaria: d.guardar.length, esperaria: d.esperar.length };
-  const eventoResumen = motorEv ? { id: motorEv.id, tema: motorEv.tema?.title || null, participaron: motorEv.participantes.filter(p => p.papel === 'participo').map(p => p.title), mencionados: motorEv.mencionados.map(m => m.title), acciones: ops.map(op => ({ texto: conNombres(motorEv!, describeOp(op)), ...(motorJev.get(op) ? { jev: motorJev.get(op) } : {}) })), ...(yaSabia ? { yaSabia } : {}), jev: motorEv.jev, modelo: motorEv.modelo } : undefined;
+  const eventoResumen = motorEv ? { id: motorEv.id, tema: motorEv.tema?.title || null, participaron: motorEv.participantes.filter(p => p.papel === 'participo').map(p => p.title), mencionados: motorEv.mencionados.map(m => m.title), acciones: ops.map(op => ({ texto: conNombres(motorEv!, describeOp(op)), ...(motorJev.get(op) ? { jev: motorJev.get(op) } : {}) })), ...(yaSabia ? { yaSabia } : {}), ...(motorEv.pendientes?.length ? { pendientes: motorEv.pendientes } : {}), jev: motorEv.jev, modelo: motorEv.modelo } : undefined;
   const guardarEv = (estado: (op: Op) => 'hecho' | 'espera' | 'fallo', changeId?: string) => { if (motorEv && !input.dryRun) guardarEvento(vault, cerrarEvento(motorEv, ops, estado, motorJev, describeOp, changeId)); };
   const common = { ...stats(), ops, plan, recognized, obs, confidence, decision, ...(eventoResumen ? { evento: eventoResumen } : {}), ...(d.accion !== 'guardar' && d.categoria ? { esperaCat: d.categoria } : {}), ...(d.categoriaCada.length ? { waitCats: d.categoriaCada } : {}), ...(summary ? { summary } : {}), ...(phrase ? { confirm: { phrase } } : {}) };
   // Ensayo: dice lo que pasaría DE VERDAD. Antes cortaba antes de «guardar primero» y un pedido que sí se guardaba solo salía como «esperaría».
