@@ -50,6 +50,12 @@ Una sola puerta: POST /api/agent/cerebro. Acciones que puedes usar: ${acciones}.
 - La respuesta trae «evento»: el tema, quién participó, quién solo se mencionó, cada acción con lo que decidió Jev, y «yaSabia» (lo que el Cerebro sabía antes).
 - Al consultar, «lo_que_paso», «hilos_de_correo» y «documentos» vienen de esos eventos.
 
+## Imágenes de las fichas (lo único que escribes directo)
+- Subir a la biblioteca: POST /api/agent/assets {action:'upload', name, brand?, kind:'logo'|'product'|'person'|'otro', dataBase64:'<PNG, JPG o WEBP en base64, máximo 2 MB>'} → devuelve asset.id y asset.url (/api/agent/assets/file/...). Subir no toca ninguna ficha.
+- Asignar a una ficha: POST /api/agent/assets {action:'assign', nodeId:'<id de la ficha>', assetId:'<asset.id>'} → queda en el diario con su changeId (se puede deshacer) y trae «verificar».
+- Verificar: GET /api/agent/brain?node=<id> → avatar_image debe ser la asset.url. En el mapa, «Ver en 3D» muestra la cara en la esfera.
+- Para ver lo que ya hay: GET /api/agent/assets?q=<texto>. Quitar imágenes o copiarlas en tanda lo hace una persona.
+
 ## Qué se graba solo y qué espera
 - GUARDAR PRIMERO: lo seguro se guarda ya, en la misma llamada, aunque otra parte del pedido espere. Se graba solo: notas, tareas, agenda y datos de fichas que ya existen, y fichas nuevas completas (persona o empresa con nombre y al menos dos datos). Mira caso.guardado y partial.saved: eso YA está guardado y tiene recibo para deshacer.
 - Espera aprobación de ${p} (solo esa parte, con su motivo en why): borrar, verificar, compartir, cifras si así está en Ajustes, algo dudoso (un nombre ambiguo) o que no cuadra (una fecha, un campo). Lo que depende de algo que espera, espera también. Pedidos grandes, expediente incompleto y modo «proponer» esperan completos.
@@ -122,6 +128,12 @@ One door: POST /api/agent/cerebro. Actions you can use: ${acciones}.
 - For an email use “leer” and, if you have them, send the ENVELOPE: {action:'leer', text:'<the whole email>', sobre:{asunto, hilo:'<conversation id>', de, para:[...], cc:[...], fecha, archivos:[{nombre, enlace:'<Drive link>', ruta:'<folder/file>'}]}}. With the thread and the path you can later answer “which thread do I reply in?” and “where is the file?”.
 - The response carries “evento”: the subject, who took part, who was only mentioned, each action with what Jev decided, and “yaSabia” (what the Brain knew before).
 - When looking up, “lo_que_paso”, “hilos_de_correo” and “documentos” come from those events.
+
+## Note images (the only thing you write directly)
+- Upload to the library: POST /api/agent/assets {action:'upload', name, brand?, kind:'logo'|'product'|'person'|'otro', dataBase64:'<PNG, JPG or WEBP in base64, 2 MB max>'} → returns asset.id and asset.url (/api/agent/assets/file/...). Uploading touches no note.
+- Assign to a note: POST /api/agent/assets {action:'assign', nodeId:'<note id>', assetId:'<asset.id>'} → it goes into the journal with its changeId (it can be undone) and returns “verificar”.
+- Verify: GET /api/agent/brain?node=<id> → avatar_image must be the asset.url. On the map, “Ver en 3D” shows the face on the sphere.
+- To see what is there: GET /api/agent/assets?q=<text>. Removing images or copying them in bulk is done by a person.
 
 ## What is saved on its own and what waits
 - SAVE FIRST: what is certain is saved right away, in the same call, even if another part of the request waits. Saved on its own: notes, tasks, agenda and data of notes that already exist, and complete new notes (a person or company with a name and at least two data points). Look at caso.guardado and partial.saved: that is ALREADY saved and has a receipt to undo.

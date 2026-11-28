@@ -9,6 +9,7 @@ import { ensureDailySnapshot } from '@/lib/vaultBackup';
 import { AssetError, fetchRemoteImage, findAsset, isImportableUrl, listAssets, saveAsset } from '@/lib/assetStore';
 import { brandOf } from '@/lib/assetCatalog';
 import { tr } from '@/lib/reqLang';
+import { withChange } from '@/lib/journal';
 export const dynamic = 'force-dynamic';
 
 /**
@@ -17,6 +18,7 @@ export const dynamic = 'force-dynamic';
  * POST {action:'assign', nodeId, assetId} → pone esa imagen en la ficha.
  * POST {action:'unassign', nodeId} → quita la imagen puesta desde la biblioteca.
  * POST {action:'upload', name, brand?, kind?, dataBase64} → agrega una imagen PNG/JPG/WEBP de hasta 2 MB.
+ * Un agente con llave puede usar SOLO 'upload' y 'assign' (y no con una llave de «solo leer»); 'assign' queda en el diario con su cambio para deshacer.
  * POST {action:'localize', limit?, dryRun?} → copia a la biblioteca las fotos que hoy dependen de enlaces a la tienda en línea
  *   (por tandas; la ficha conserva su enlace original y se puede deshacer con 'unassign').
  */
@@ -30,8 +32,10 @@ async function _GET(req: NextRequest) {
 }
 async function _POST(req: NextRequest) {
   const ctx = currentBrain(); if (!ctx) return NextResponse.json({ ok: false, error: tr('Sin cerebro.', 'No brain.') }, { status: 401 });
-  if (ctx.readOnly || !canWriteFully()) return NextResponse.json({ ok: false, error: tr('No tienes permiso para cambiar imágenes.', 'You do not have permission to change images.') }, { status: 403 });
   const b = await req.json().catch(() => ({}));
+  // Personas y llaves con alcance «escribir»: todo. Un agente con llave de Cerebro (o la de servicio): solo subir y asignar.
+  const agenteImagen = String(ctx.actor || '').startsWith('agente') && ['upload', 'assign'].includes(String(b?.action)) && ctx.scope !== 'leer' && ctx.scope !== 'proponer';
+  if (ctx.readOnly || (!canWriteFully() && !agenteImagen)) return NextResponse.json({ ok: false, error: tr('No tienes permiso para cambiar imágenes.', 'You do not have permission to change images.') }, { status: 403 });
   const who = ctx.actor?.startsWith('local-') ? getAccount(ctx.actor)?.name || ctx.actor : ctx.actor ? 'Agente' : 'Persona';
   try {
     if (b?.action === 'upload') return NextResponse.json({ ok: true, asset: saveAsset(b, who) });
@@ -44,13 +48,14 @@ async function _POST(req: NextRequest) {
       const asset = b.action === 'assign' ? findAsset(String(b.assetId || '')) : null;
       if (b.action === 'assign' && !asset) return NextResponse.json({ ok: false, error: tr('Esa imagen no está en la biblioteca.', 'That image is not in the library.') }, { status: 404 });
       ensureDailySnapshot(ctx.vaultPath);
-      const upd = updateNoteFile(abs, (fm) => {
+      // Queda en el diario (con su cambio para deshacer), igual que lo que escribe el Cerebro.
+      const { result: upd, entry } = await withChange(ctx.vaultPath, { actor: ctx.actor || who, via: ctx.via, route: '/api/agent/assets', action: b.action, note: asset ? `Imagen ${asset.id} en ${node.id}` : `Quitar imagen de ${node.id}` }, () => updateNoteFile(abs, (fm) => {
         if (asset) { fm.asset_id = asset.id; fm.avatar_image = asset.url; fm.asset_assigned_by = who; }
         else { if (fm.asset_id) delete fm.avatar_image; delete fm.asset_id; delete fm.asset_assigned_by; }
         fm.updated_at = new Date().toISOString();
-      });
+      }));
       if (!upd.ok) return NextResponse.json({ ok: false, error: upd.error }, { status: 409 });
-      return NextResponse.json({ ok: true, nodeId: node.id, asset });
+      return NextResponse.json({ ok: true, nodeId: node.id, asset, ...(entry ? { changeId: entry.id } : {}), verificar: tr(`GET /api/agent/brain?node=${node.id}: avatar_image debe ser ${asset?.url || '(vacío)'}. En el mapa, «Ver en 3D» muestra la cara.`, `GET /api/agent/brain?node=${node.id}: avatar_image must be ${asset?.url || '(empty)'}. On the map, “Ver en 3D” shows the face.`) });
     }
     if (b?.action === 'localize') {
       const g = loadBrainGraph(); const root = path.resolve(ctx.vaultPath) + path.sep;

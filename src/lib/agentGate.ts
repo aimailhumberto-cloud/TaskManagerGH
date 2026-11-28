@@ -7,6 +7,9 @@
  * Salida de emergencia: AGENT_WRITE_MODE=legacy en Render devuelve el comportamiento anterior (sin redeploy de código).
  */
 export const AGENT_ALLOWED: Record<string, string[]> = {
+  // Imágenes: un agente puede SUBIR a la biblioteca (no toca fichas) y ASIGNAR una imagen a una ficha (queda en el diario, con deshacer).
+  // Quitar imágenes o copiarlas en tanda sigue siendo de una persona.
+  '/api/agent/assets': ['upload', 'assign'],
   '/api/agent/cerebro': ['pedir', 'leer', 'consultar', 'responder', 'aprobar', 'rechazar', 'estado', 'casos', 'cancelar', 'revisado', 'manana'],
 };
 export const legacyWriteMode = (env: string | undefined = process.env.AGENT_WRITE_MODE) => env === 'legacy';
