@@ -392,7 +392,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         };
 
         // ---- Impulsos de sinapsis, con estela ----
-        type P3 = { e: E3; from: string; t: number; sp: number; gen: number; s: number; sprites: any[] };
+        type P3 = { e: E3; from: string; t: number; sp: number; gen: number; s: number; sprites: any[]; done?: () => void };
         const pulses: P3[] = [];
         const pulseMat = (o: number) => new THREE.SpriteMaterial({ map: glow, color: 0xbff0ff, transparent: true, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false });
         const fire = (id: string, gen: number, from: string | null, s: number) => {
@@ -402,15 +402,17 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           const pick = gen === 0 ? outs.slice(0, 26) : outs.filter(() => Math.random() < 0.35).slice(0, 3);
           for (const e of pick) shoot(e, id, gen + 1, s * 0.72, 0.9 + Math.random() * 0.5);
         };
-        function shoot(e: E3, from: string, gen: number, s: number, sp: number) {
+        function shoot(e: E3, from: string, gen: number, s: number, sp: number, done?: () => void) {
           const sprites = [0, 1, 2, 3].map(i => { const m = new THREE.Sprite(pulseMat(i === 0 ? 1 : 0.55 - i * 0.12)); m.scale.setScalar(i === 0 ? 0.7 : 0.5 - i * 0.08); scene.add(m); return m; });
-          pulses.push({ e, from, t: 0, sp, gen, s, sprites });
+          pulses.push({ e, from, t: 0, sp, gen, s, sprites, done });
         }
-        fireRef.current = (id: string) => { fire(id, 0, null, 1); think(id, 1, CLICK); };
+        fireRef.current = (id: string) => { fire(id, 0, null, 1); think(id, 1, CLICK, { chain: 'tap' }); };
 
         // ---- Pensamientos: una zona que se enciende como un pensamiento. Al tocar una esfera, fuerte: la luz sale en
         // ondas (sus vecinas, después las vecinas de esas, más suave) y la zona queda encendida un par de segundos.
-        // Solo, cada 10 a 20 segundos y más suave, en zonas con movimiento reciente; a veces una idea lleva a una zona vecina. ----
+        // Solos, cada 3 a 6 segundos y más suaves, en zonas con movimiento reciente. Reacción en cadena: a veces una esfera
+        // de la zona toma el relevo (un destello viaja por la conexión), se enciende con casi la misma fuerza y prende su
+        // propia zona mientras la anterior se apaga; puede pasarlo a otra, y de vez en cuando se parte en dos. ----
         type Th = { key: string; pos: any; r: number; s: number; start: number; end: number; aura: any; brain?: string; strong: boolean };
         const thoughts: Th[] = [];
         const ignite: { at: number; key: string; s: number; hold: number }[] = [];
@@ -418,11 +420,33 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         const CLICK = { hop: 380, hold: 1100 }, DREAM = { hop: 450, hold: 650 };
         const zoneNear = (k: string) => (adj.get(k) || []).filter(e => !e.bridge).map(e => (e.a === k ? e.b : e.a));
         const dropThought = (t: Th) => { scene.remove(t.aura); t.aura.material.dispose(); const i = thoughts.indexOf(t); if (i >= 0) thoughts.splice(i, 1); };
+        // La cadena: por dónde pasó (no vuelve atrás), cuántos saltos lleva y si empezó con un toque (más corta).
+        type Chain = { visited: Set<string>; hops: number; tap: boolean; last: number };
+        const chains = new Set<Chain>();
+        const pickNext = (list: string[]) => {
+          let total = 0; const w = list.map(x => { const v = n3.get(x)!; const ww = Math.pow(Math.min(zoneNear(x).length, 10), 0.7) * (1 + 3 * recency(v.n)) + 0.2; total += ww; return ww; });
+          let r = Math.random() * total; for (let i = 0; i < list.length; i++) { r -= w[i]; if (r <= 0) return list[i]; }
+          return list[list.length - 1];
+        };
+        // Pasar el pensamiento a otra esfera: sale un destello por la conexión y, cuando llega, esa esfera se enciende con
+        // casi la misma fuerza y prende su zona. La zona de antes se empieza a apagar.
+        const relay = (ch: Chain, from: string, to: string, s: number) => {
+          if (!chains.has(ch)) return; // la cadena ya terminó
+          const e =(adj.get(from) || []).find(x => (x.a === from ? x.b : x.a) === to); if (!e) { chains.delete(ch); return; }
+          ch.visited.add(to); ch.last = performance.now();
+          for (const t of thoughts) if (t.key === from) t.end = Math.min(t.end, performance.now() + 500);
+          shoot(e, from, 2, 1, e.bridge ? 0.8 : 1.2, () => {
+            ch.hops++; ch.last = performance.now();
+            if (busy || fly) { chains.delete(ch); return; } // si se está arrastrando, la cadena termina aquí
+            think(to, s, DREAM, { pulses: true, wide: false, chain: ch, strong: false });
+          });
+        };
         // wide: también las vecinas de las vecinas (al tocar); los pensamientos sueltos son zonas chicas.
-        const think = (key: string, s: number, o: { hop: number; hold: number }, withPulses = false, wide = true) => {
+        const think = (key: string, s: number, o: { hop: number; hold: number }, opt: { pulses?: boolean; wide?: boolean; chain?: Chain | 'tap' | 'dream'; strong?: boolean } = {}) => {
           const v = n3.get(key); if (!v) return; const now = performance.now();
+          const withPulses = !!opt.pulses, wide = opt.wide !== false;
           // Tocar una esfera también la elige en el mapa y llega dos veces: la segunda no repite el pensamiento.
-          if (thoughts.some(t => t.key === key && now - t.start < 700)) return;
+          if (thoughts.some(t => t.key === key && now - t.start < 700)) { if (opt.chain && typeof opt.chain !== 'string') chains.delete(opt.chain); return; }
           const r1 = [...new Set(zoneNear(key))].filter(x => x !== key && n3.has(x)).slice(0, 120);
           const seen1 = new Set([key, ...r1]), r2 = new Set<string>();
           if (wide) for (const x of r1) for (const y of zoneNear(x)) if (!seen1.has(y) && n3.has(y) && r2.size < 90) r2.add(y);
@@ -439,8 +463,34 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           r = Math.max(3, Math.min(13, r));
           const aura = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color: new THREE.Color(v.ring).lerp(new THREE.Color(0xffffff), 0.35), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
           aura.position.copy(c); aura.scale.setScalar(r * 2.6); aura.renderOrder = -2; scene.add(aura);
-          thoughts.push({ key, pos: c, r, s, start: now, end: now + o.hop * 2.8 + o.hold, aura, brain: v.brain, strong: s >= 0.8 });
+          thoughts.push({ key, pos: c, r, s, start: now, end: now + o.hop * 2.8 + o.hold, aura, brain: v.brain, strong: opt.strong ?? s >= 0.8 });
           while (thoughts.length > 6) dropThought(thoughts.find(t => !t.strong) || thoughts[0]);
+          // ---- La cadena ----
+          let ch: Chain | undefined;
+          if (typeof opt.chain === 'string') {
+            // Empieza una cadena: la mitad de los pensamientos sueltos y algo menos de los toques; como mucho dos a la vez.
+            if (chains.size < 2 && Math.random() < (opt.chain === 'tap' ? 0.45 : 0.5)) { ch = { visited: new Set([key]), hops: 0, tap: opt.chain === 'tap', last: now }; chains.add(ch); }
+          } else ch = opt.chain;
+          if (!ch) return;
+          ch.visited.add(key);
+          // El primer salto es seguro; después cada vez es un poco menos probable seguir (tope de 8 saltos).
+          const keep = ch.hops === 0 ? 1 : (ch.tap ? 0.6 * Math.pow(0.85, ch.hops - 1) : 0.78 * Math.pow(0.9, ch.hops - 1));
+          if (ch.hops >= 8 || Math.random() >= keep) { chains.delete(ch); return; }
+          const cand = r1.filter(x => !ch!.visited.has(x) && !['core', 'locked'].includes(n3.get(x)!.n.type));
+          // Muy de vez en cuando salta por un puente (la misma persona o empresa en otro cerebro).
+          const bridges = (adj.get(key) || []).filter(e => e.bridge && !trunks.includes(e)).map(e => (e.a === key ? e.b : e.a)).filter(x => !ch!.visited.has(x) && n3.has(x));
+          const next = bridges.length && Math.random() < 0.1 ? bridges[Math.floor(Math.random() * bridges.length)] : cand.length ? pickNext(cand) : null;
+          if (!next) { chains.delete(ch); return; }
+          const ns = Math.max(0.45, (ch.hops === 0 && ch.tap ? 0.85 : s * 0.95));
+          const wait = o.hop * (ch.tap && ch.hops === 0 ? 2.6 : 1.5) + 250; // cuando su zona ya se encendió
+          const c1 = ch;
+          later.push({ at: now + wait, key: next, relay: () => relay(c1, key, next, ns) });
+          // De vez en cuando se parte en dos y sigue por dos caminos.
+          const alt = cand.filter(x => x !== next);
+          if (alt.length && chains.size < 2 && Math.random() < 0.12) {
+            const c2: Chain = { visited: new Set(ch.visited), hops: ch.hops, tap: ch.tap, last: now }; c2.visited.add(next); chains.add(c2);
+            const k2 = pickNext(alt); later.push({ at: now + wait + 200, key: k2, relay: () => relay(c2, key, k2, ns) });
+          }
         };
         // Qué zona piensa sola: una con algunas conexiones, mejor si cambió hace poco (lo que el agente acaba de escribir,
         // la memoria temporal) y no una que acaba de pensar. Una de cada seis veces, en otro cerebro.
@@ -462,16 +512,12 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         // dimK: cuando se toca una esfera, lo que no es de su zona se atenúa un momento para que la zona resalte.
         // Pensamientos sueltos: uno cada 3 a 6 segundos, a veces dos a la vez en lugares distintos (como un mar en calma).
         let nextDream = performance.now() + 2500 + Math.random() * 1500, busy = false, dimK = 0;
-        const later: { at: number; key: string }[] = [], recentZones: string[] = [];
+        const later: { at: number; key: string; relay?: () => void }[] = [], recentZones: string[] = [];
         const dream = (now: number) => {
           const k = pickZone(Math.random() < 0.17) || pickZone(false); if (!k) return;
           recentZones.push(k); if (recentZones.length > 8) recentZones.shift();
-          think(k, 0.55, DREAM, true, false);
-          // A veces una idea lleva a una zona vecina; a veces piensa en otro lugar al mismo tiempo.
-          if (Math.random() < 0.35) {
-            const nb = zoneNear(k).filter(x => n3.has(x) && n3.get(x)!.n.type !== 'core' && zoneNear(x).length >= 2);
-            if (nb.length) later.push({ at: now + 1200 + Math.random() * 700, key: nb[Math.floor(Math.random() * nb.length)] });
-          }
+          think(k, 0.55, DREAM, { pulses: true, wide: false, chain: 'dream' });
+          // A veces piensa en otro lugar al mismo tiempo.
           if (Math.random() < 0.3) { const k2 = pickZone(false); if (k2 && k2 !== k) later.push({ at: now + 400 + Math.random() * 500, key: k2 }); }
         };
         const stepThoughts = (now: number) => {
@@ -483,7 +529,13 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           // Mientras se arrastra o la cámara viaja, espera (y nunca con «reducir movimiento»); al soltar sigue enseguida.
           const calm = busy || !!fly || reduce;
           if (now >= nextDream) { nextDream = now + 3000 + Math.random() * 3000; if (!calm && thoughts.filter(t => !t.strong).length < 3) dream(now); }
-          for (let i = later.length - 1; i >= 0; i--) if (now >= later[i].at) { const c = later.splice(i, 1)[0]; if (!calm) { recentZones.push(c.key); think(c.key, 0.48, DREAM, true, false); } }
+          for (let i = later.length - 1; i >= 0; i--) if (now >= later[i].at) {
+            const c = later.splice(i, 1)[0];
+            if (c.relay) { if (calm) later.push({ ...c, at: now + 500 }); else c.relay(); continue; } // el relevo espera a que se suelte
+            if (!calm) { recentZones.push(c.key); think(c.key, 0.48, DREAM, { pulses: true, wide: false }); }
+          }
+          // Una cadena cuyo destello se perdió (por ejemplo, al cerrar una capa) no ocupa lugar para siempre.
+          for (const ch of chains) if (now - ch.last > 8000) chains.delete(ch);
           lights.length = 0; dimK = 0;
           for (const t of [...thoughts]) {
             const a = now - t.start, up = Math.min(1, a / 600), e = now < t.end ? up * up * (3 - 2 * up) : Math.exp(-(now - t.end) / 1000);
@@ -644,7 +696,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           const vk = hit.object.userData.id as string;
           if (v && insideId) { if (vk !== insideId) { select(v); hop(vk); } return; }
           if (v) {
-            fire(vk, 0, null, 1); think(vk, 1, CLICK); select(v); setTapped({ id: vk, name: nameOf(v.n) }); tubesFor(vk);
+            fire(vk, 0, null, 1); think(vk, 1, CLICK, { chain: 'tap' }); select(v); setTapped({ id: vk, name: nameOf(v.n) }); tubesFor(vk);
             // Doble toque (dos toques seguidos en la misma esfera): entrar.
             const nowT = performance.now(); if (lastTap.id === vk && nowT - lastTap.t < 380) enter(vk); lastTap = { id: vk, t: nowT };
           }
@@ -690,7 +742,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           const v = n3.get(id)!; const prev = trail.length ? n3.get(trail[trail.length - 1]) : undefined;
           insideId = id; insideRef.current = id; setInside({ id, name: nameOf(v.n), back: prev ? nameOf(prev.n) : undefined, near: ring1.size, far: ring2.size });
         };
-        const settleInside = (id: string) => { controls.autoRotate = !reduce; controls.autoRotateSpeed = 0.25; fire(id, 0, null, 1); think(id, 0.85, CLICK); };
+        const settleInside = (id: string) => { controls.autoRotate = !reduce; controls.autoRotateSpeed = 0.25; fire(id, 0, null, 1); think(id, 0.85, CLICK, { chain: 'tap' }); };
         const enter = (id: string) => {
           const v = n3.get(id); if (!v) return;
           if (insideId) { hop(id); return; }
@@ -877,7 +929,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
             const fwd = p.e.a === p.from;
             p.sprites.forEach((sp, k) => { const u = Math.max(0, Math.min(1, p.t - k * 0.06)); sp.position.copy(p.e.curve.getPoint(fwd ? u : 1 - u)); sp.material.opacity = (k === 0 ? 1 : 0.5 - k * 0.11) * (0.45 + 0.55 * p.s); });
             p.e.line.material.opacity = Math.max(p.e.line.material.opacity, 0.2 + 0.6 * p.s);
-            if (p.t >= 1) { for (const sp of p.sprites) { scene.remove(sp); sp.material.dispose(); } pulses.splice(i, 1); fire(fwd ? p.e.b : p.e.a, p.gen, p.from, p.s); }
+            if (p.t >= 1) { for (const sp of p.sprites) { scene.remove(sp); sp.material.dispose(); } pulses.splice(i, 1); fire(fwd ? p.e.b : p.e.a, p.gen, p.from, p.s); p.done?.(); }
           }
           const focus = !!insideId && wide; // con «Abrir vecinas», lo que no es del vecindario se apaga un poco
           for (const e of edges) {
