@@ -744,7 +744,9 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
             const mine = !!insideId && (e.a === insideId || e.b === insideId);
             const near = focus && (ring1.has(e.a) || ring1.has(e.b));
             const floor = mine ? 0.6 : e.bridge ? 0.4 : near ? 0.32 : focus ? 0.06 : 0.2; // desde adentro, sus conexiones se ven como rayos
-            if (e.line.material.opacity > floor) e.line.material.opacity = Math.max(floor, e.line.material.opacity - dt * 0.0007); // tras un pulso, la raya queda encendida un momento else e.line.material.opacity = floor;
+            // Tras un pulso, la raya queda encendida un momento y luego baja a su nivel.
+            if (e.line.material.opacity > floor) e.line.material.opacity = Math.max(floor, e.line.material.opacity - dt * 0.0007);
+            else e.line.material.opacity = floor;
           }
           if (fly) {
             const f = fly, u = Math.min(1, (now - f.start) / f.dur), ease = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
@@ -805,7 +807,9 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
             if (e) fire(n.id, 2 - 1, null, 0.5);
           }
           if (plusMix !== plusTarget) {
-            const st = Math.min(250, rawDt) / 1700; plusMix // por reloj: dura lo mismo en un equipo lento = plusTarget > plusMix ? Math.min(plusTarget, plusMix + st) : Math.max(plusTarget, plusMix - st);
+            // Por reloj (no por cuadro): el cruce dura lo mismo en un equipo lento.
+            const st = Math.min(250, rawDt) / 1700;
+            plusMix = plusTarget > plusMix ? Math.min(plusTarget, plusMix + st) : Math.max(plusTarget, plusMix - st);
             applyTheme(plusMix * plusMix * (3 - 2 * plusMix));
           }
           controls.update();
