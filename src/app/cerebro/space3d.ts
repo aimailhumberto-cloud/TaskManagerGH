@@ -5,6 +5,7 @@
 // Todo se dibuja con código: no se descarga ninguna imagen. El cielo es siempre el mismo (semilla fija), como un lugar
 // de verdad. Se arma solo la primera vez que se prende el modo; el 3D normal no paga nada.
 // Recibe la librería 3D ya cargada (THREE) para no descargarla dos veces.
+import { tideState, TIDE_GLSL } from './tide';
 
 export interface Vec3Like { x: number; y: number; z: number }
 export interface Space {
@@ -20,8 +21,9 @@ export interface Space {
   moveGalaxy: (id: string, center: Vec3Like) => void;
   /** Zonas que están pensando (hasta 4): el gas de la nebulosa se enciende por dentro y, si es otro cerebro, su galaxia brilla. */
   setLights: (lights: { x: number; y: number; z: number; r: number; k: number; brain?: string }[]) => void;
-  /** Lo que se mueve solo: las nubes giran muy despacio y las galaxias dan vueltas. En segundos. */
-  update: (t: number) => void;
+  /** Lo que se mueve solo: las nubes giran muy despacio, las galaxias dan vueltas y la marea cruza el gas. En segundos;
+   *  tideK 0 apaga la marea (reducir movimiento). */
+  update: (t: number, tideK?: number) => void;
   dispose: () => void;
 }
 
@@ -80,13 +82,14 @@ function starMaterial(THREE: any, px: number, nearK: number) {
 
 /** Nubes: cuadros que siempre miran a la cámara, cada uno con una de las cuatro nubes pintadas. Se apagan cuando la
  *  cámara está dentro de ellas (si no, una nube taparía toda la pantalla al entrar a una esfera). */
-function puffMaterial(THREE: any, tex: any, bright: number, lightU: Record<string, any>) {
+function puffMaterial(THREE: any, tex: any, bright: number, sharedU: Record<string, any>) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...lightU, uTex: { value: tex }, uMix: { value: 0 }, uTime: { value: 0 }, uSizeK: { value: 1 }, uBright: { value: bright } },
+    uniforms: { ...sharedU, uTex: { value: tex }, uMix: { value: 0 }, uTime: { value: 0 }, uSizeK: { value: 1 }, uBright: { value: bright } },
     vertexShader: /* glsl */`
       attribute vec3 iPos; attribute vec4 iCol; attribute vec3 iMisc;
       uniform float uTime; uniform float uMix; uniform float uSizeK; uniform float uBright; uniform vec4 uL[4]; uniform float uLk[4];
       varying vec2 vUv; varying vec3 vC;
+      ${TIDE_GLSL}
       void main(){
         vec4 mv = modelViewMatrix * vec4(iPos, 1.0);
         float sz = iMisc.x * uSizeK, a = iMisc.y + uTime * iMisc.z, c = cos(a), s = sin(a);
@@ -96,7 +99,9 @@ function puffMaterial(THREE: any, tex: any, bright: number, lightU: Record<strin
         // Una zona que piensa enciende el gas cercano por dentro (más brillo y un tono blanco azulado).
         vec3 wp = (modelMatrix * vec4(iPos, 1.0)).xyz; float lit = 0.0;
         for (int i = 0; i < 4; i++) { vec3 dd = wp - uL[i].xyz; lit += uLk[i] * exp(-dot(dd, dd) / max(0.01, uL[i].w * uL[i].w)); }
-        vC = (iCol.rgb * (1.0 + 1.2 * lit) + vec3(0.6, 0.78, 1.0) * lit * 0.55) * uBright * uMix * smoothstep(sz * 0.12, sz * 0.85, -mv.z);
+        // La marea: cuando pasa una ola, el gas brilla un poco más.
+        float td = uTideK * tideAt(wp);
+        vC = (iCol.rgb * (1.0 + 1.2 * lit + 0.75 * td) + vec3(0.6, 0.78, 1.0) * lit * 0.55) * uBright * uMix * smoothstep(sz * 0.12, sz * 0.85, -mv.z);
       }`,
     fragmentShader: /* glsl */`
       uniform sampler2D uTex; varying vec2 vUv; varying vec3 vC;
@@ -261,7 +266,7 @@ export function buildSpace(THREE: any, o: { renderer: any; mobile: boolean; pixe
     g.setAttribute('iCol', new THREE.InstancedBufferAttribute(Cc, 4));
     g.setAttribute('iMisc', new THREE.InstancedBufferAttribute(M, 3));
     g.instanceCount = n;
-    const mesh = new THREE.Mesh(g, puffMaterial(THREE, clouds.texture, bright, lightU));
+    const mesh = new THREE.Mesh(g, puffMaterial(THREE, clouds.texture, bright, sharedU));
     mesh.frustumCulled = false; mesh.renderOrder = -8;
     return mesh;
   };
@@ -270,7 +275,9 @@ export function buildSpace(THREE: any, o: { renderer: any; mobile: boolean; pixe
 
   // Las luces de las zonas que piensan: las mismas para todas las nubes.
   const LV = [0, 1, 2, 3].map(() => new THREE.Vector4()), LK = [0, 0, 0, 0];
-  const lightU = { uL: { value: LV }, uLk: { value: LK } };
+  // La marea (mismas olas que las esferas, ver tide.ts).
+  const TW0 = new THREE.Vector4(), TW1 = new THREE.Vector4(), TC = new THREE.Vector4(), TP = new THREE.Vector3();
+  const sharedU = { uL: { value: LV }, uLk: { value: LK }, uTw0: { value: TW0 }, uTw1: { value: TW1 }, uTc: { value: TC }, uTp: { value: TP }, uTideK: { value: 0 } };
   let scene: any = null, mix = 0;
   const extras: any[] = []; // lo que se agrega después (nebulosa y galaxias): se prende y se apaga con todo lo demás
   const track = (obj: any) => { extras.push(obj); obj.visible = mix > 0.001; scene?.add(obj); return obj; };
@@ -303,38 +310,45 @@ export function buildSpace(THREE: any, o: { renderer: any; mobile: boolean; pixe
     body.scale.set(scale.x, scale.y, scale.z);
     body.material.uniforms.uSizeK.value = (scale.x + scale.y + scale.z) / 3;
     if (core) heart.position.set(core.x, core.y, core.z);
+    // Tu galaxia: un disco en espiral grande y tenue alrededor del cerebro; crece con él.
+    if (!home) { home = makeGalaxy(7, 0x8a7dff, true); applyMix(); }
+    sizeGalaxy(home, Math.max(scale.x, scale.z) * 2.3);
   };
 
-  // ---- Los otros cerebros como galaxias en espiral ----
-  type G = { tilt: any; spin: any; dir: number; mats: any[]; bulge: any; flash: number };
+  // ---- Galaxias en espiral: la de cada otro cerebro y la propia (más grande y tenue; su centro es tu nebulosa) ----
+  type G = { tilt: any; spin: any; dir: number; speed: number; mats: any[]; bulge: any; flash: number; base: number };
   const galaxies = new Map<string, G>();
-  const diskMat = (arm: any, bright: number) => new THREE.ShaderMaterial({
-    uniforms: { uTex: { value: spiral.texture }, uArm: { value: arm }, uCore: { value: new THREE.Color(1.0, 0.84, 0.62) }, uMix: { value: 0 }, uBright: { value: bright } },
+  let home: G | null = null;
+  const diskMat = (arm: any, bright: number, hole: number) => new THREE.ShaderMaterial({
+    uniforms: { uTex: { value: spiral.texture }, uArm: { value: arm }, uCore: { value: new THREE.Color(1.0, 0.84, 0.62) }, uMix: { value: 0 }, uBright: { value: bright }, uHole: { value: hole } },
     vertexShader: 'varying vec2 vUv; varying vec3 vN; varying vec3 vV; void main(){ vUv = uv; vN = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position, 1.0); vV = -mv.xyz; gl_Position = projectionMatrix * mv; }',
-    // Vista de canto se vuelve una línea: ahí se apaga (las estrellas del disco ya dan el grosor).
+    // Vista de canto se vuelve una línea: ahí se apaga (las estrellas del disco ya dan el grosor). uHole deja el centro
+    // libre (en la galaxia propia, ahí va la nebulosa con forma de cerebro).
     fragmentShader: /* glsl */`
-      uniform sampler2D uTex; uniform vec3 uArm; uniform vec3 uCore; uniform float uMix; uniform float uBright; varying vec2 vUv; varying vec3 vN; varying vec3 vV;
+      uniform sampler2D uTex; uniform vec3 uArm; uniform vec3 uCore; uniform float uMix; uniform float uBright; uniform float uHole; varying vec2 vUv; varying vec3 vN; varying vec3 vV;
       void main(){ vec2 t = texture2D(uTex, vUv).rg; float face = abs(dot(normalize(vN), normalize(vV)));
-        gl_FragColor = vec4(mix(uCore, uArm, t.g) * t.r * uBright * uMix * smoothstep(0.05, 0.4, face), 1.0); }`,
+        float hole = smoothstep(uHole, uHole * 1.7 + 0.001, length(vUv * 2.0 - 1.0));
+        gl_FragColor = vec4(mix(uCore, uArm, t.g) * t.r * uBright * uMix * smoothstep(0.05, 0.4, face) * hole, 1.0); }`,
     side: THREE.DoubleSide, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   });
-  const addGalaxy = (id: string, center: Vec3Like, radius: number, color: number, i: number) => {
-    if (galaxies.has(id)) return;
+  /** Una galaxia de radio 1 (crece con la escala de su grupo). isHome: la propia, sin bulbo y con el centro libre. */
+  const makeGalaxy = (i: number, color: number, isHome: boolean): G => {
     // Cada galaxia con su propia semilla: la misma persona se ve siempre con la misma galaxia.
     let s2 = 7919 * (i + 3); const r2 = () => { s2 = (s2 * 48271) % 2147483647; return s2 / 2147483647; };
     const g2 = () => Math.sqrt(-2 * Math.log(Math.max(1e-9, r2()))) * Math.cos(2 * Math.PI * r2());
     const tint = new THREE.Color(color), armC = tint.clone().lerp(new THREE.Color(0.7, 0.82, 1.0), 0.45);
-    const tilt = new THREE.Group(); tilt.position.set(center.x, center.y, center.z);
-    tilt.rotation.set(0.95 + 0.3 * (i % 3), 0.6 * i, 0.35 - 0.2 * (i % 2));
+    const tilt = new THREE.Group();
+    if (isHome) tilt.rotation.set(1.05, 0, 0.18); else tilt.rotation.set(0.95 + 0.3 * (i % 3), 0.6 * i, 0.35 - 0.2 * (i % 2));
     const spin = new THREE.Group(); tilt.add(spin);
-    const disk = new THREE.Mesh(new THREE.PlaneGeometry(radius * 2, radius * 2).rotateX(-Math.PI / 2), diskMat(armC, 0.5));
+    const hole = isHome ? 0.3 : 0, base = isHome ? 0.55 : 0.5;
+    const disk = new THREE.Mesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), diskMat(armC, base, hole));
     disk.renderOrder = -7; disk.frustumCulled = false; spin.add(disk);
     // Estrellas sobre los mismos brazos que la espiral pintada (y un bulbo cálido y un disco tenue).
-    const N = m ? 1300 : 3400, pos = new Float32Array(N * 3), col = new Float32Array(N * 3), size = new Float32Array(N);
-    const young = tint.clone().lerp(new THREE.Color(0.75, 0.85, 1.0), 0.55);
+    const N = Math.round((m ? 1300 : 3400) * (isHome ? 1.5 : 1)), pos = new Float32Array(N * 3), col = new Float32Array(N * 3), size = new Float32Array(N);
+    const young = tint.clone().lerp(new THREE.Color(0.75, 0.85, 1.0), 0.55), dimK = isHome ? 1.1 : 1;
     for (let k = 0; k < N; k++) {
       const u = r2(); let x: number, y: number, z: number, c: [number, number, number], it: number, sz: number;
-      if (u < 0.2) {
+      if (u < (isHome ? 0 : 0.2)) {
         const rr = Math.abs(g2()) * 0.1, zz = r2() * 2 - 1, th = r2() * Math.PI * 2, q = Math.sqrt(1 - zz * zz);
         x = q * Math.cos(th) * rr; y = zz * rr * 0.65; z = q * Math.sin(th) * rr; c = [1.0, 0.86, 0.66]; it = 0.25 + 0.35 * r2(); sz = 1.3 + 0.8 * r2();
       } else if (u < 0.85) {
@@ -345,20 +359,32 @@ export function buildSpace(THREE: any, o: { renderer: any; mobile: boolean; pixe
         const rn = Math.sqrt(r2()) * 0.95, th = r2() * Math.PI * 2;
         x = rn * Math.cos(th); z = rn * Math.sin(th); y = g2() * 0.02; c = [1.0, 0.92, 0.8]; it = 0.08 + 0.15 * r2(); sz = 1.0 + 0.6 * r2();
       }
-      pos.set([x * radius, y * radius, z * radius], k * 3); col.set([c[0] * it, c[1] * it, c[2] * it], k * 3); size[k] = sz;
+      // En la propia, el centro queda libre: ahí está el cerebro.
+      if (isHome) { const rr = Math.hypot(x, z); if (rr < hole) { const sc = (hole + r2() * 0.08) / Math.max(1e-3, rr); x *= sc; z *= sc; } }
+      it *= dimK;
+      pos.set([x, y, z], k * 3); col.set([c[0] * it, c[1] * it, c[2] * it], k * 3); size[k] = sz;
     }
-    const stars = points(pos, col, size, radius * 1.1, 40); stars.renderOrder = -7; spin.add(stars);
+    const stars = points(pos, col, size, 1.1, 40); stars.renderOrder = -7; spin.add(stars);
     // Nudos de gas rosado (donde nacen estrellas) y cúmulos azules a lo largo de los brazos.
     const kl: Puff[] = [];
     for (let k = 0; k < (m ? 14 : 28); k++) {
-      const rn = 0.2 + 0.7 * r2(), th = (r2() < 0.5 ? 0 : Math.PI) + Math.log(rn / 0.1) / 0.32 + g2() * 0.12;
-      kl.push(puff([rn * Math.cos(th) * radius, g2() * 0.01 * radius, -rn * Math.sin(th) * radius], radius * (0.06 + 0.06 * r2()), r2() < 0.6 ? [1.0, 0.35, 0.6] : [0.55, 0.7, 1.0]));
+      const rn = (isHome ? 0.38 : 0.2) + (isHome ? 0.55 : 0.7) * r2(), th = (r2() < 0.5 ? 0 : Math.PI) + Math.log(rn / 0.1) / 0.32 + g2() * 0.12;
+      kl.push(puff([rn * Math.cos(th), g2() * 0.01, -rn * Math.sin(th)], 0.06 + 0.06 * r2(), r2() < 0.6 ? [1.0, 0.35, 0.6] : [0.55, 0.7, 1.0]));
     }
-    const knots = puffMesh(kl, 0.32); knots.renderOrder = -7; spin.add(knots);
-    const bulge = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: new THREE.Color(1.0, 0.86, 0.66), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
-    bulge.scale.setScalar(radius * 0.6); bulge.renderOrder = -7; tilt.add(bulge);
-    galaxies.set(id, { tilt, spin, dir: i % 2 ? -1 : 1, mats: [disk.material, stars.material, knots.material], bulge, flash: 0 });
-    track(tilt); applyMix();
+    const knots = puffMesh(kl, isHome ? 0.22 : 0.32); knots.renderOrder = -7; spin.add(knots);
+    let bulge: any = null;
+    if (!isHome) {
+      bulge = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: new THREE.Color(1.0, 0.86, 0.66), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+      bulge.scale.setScalar(0.6); bulge.renderOrder = -7; tilt.add(bulge);
+    }
+    track(tilt);
+    return { tilt, spin, dir: i % 2 ? -1 : 1, speed: isHome ? 0.008 : 0.022, mats: [disk.material, stars.material, knots.material], bulge, flash: 0, base };
+  };
+  const sizeGalaxy = (g: G, radius: number) => { g.tilt.scale.setScalar(radius); g.mats[2].uniforms.uSizeK.value = radius; };
+  const addGalaxy = (id: string, center: Vec3Like, radius: number, color: number, i: number) => {
+    if (galaxies.has(id)) return;
+    const g = makeGalaxy(i, color, false); g.tilt.position.set(center.x, center.y, center.z); sizeGalaxy(g, radius);
+    galaxies.set(id, g); applyMix();
   };
 
   const all = [sky, far, mid, close];
@@ -366,7 +392,7 @@ export function buildSpace(THREE: any, o: { renderer: any; mobile: boolean; pixe
     skyMat.uniforms.uMix.value = mix;
     for (const p of [far, mid, close]) p.material.uniforms.uMix.value = mix;
     for (const b of [body, heart]) if (b) b.material.uniforms.uMix.value = mix;
-    for (const g of galaxies.values()) { for (const mt of g.mats) mt.uniforms.uMix.value = mix; g.bulge.material.opacity = 0.55 * mix * (1 + 1.5 * g.flash); }
+    for (const g of [...galaxies.values(), ...(home ? [home] : [])]) { for (const mt of g.mats) mt.uniforms.uMix.value = mix; if (g.bulge) g.bulge.material.opacity = 0.55 * mix * (1 + 1.5 * g.flash); }
     const on = mix > 0.001; for (const x of all) x.visible = on; for (const x of extras) x.visible = on;
   };
   return {
@@ -381,12 +407,15 @@ export function buildSpace(THREE: any, o: { renderer: any; mobile: boolean; pixe
       // Cuando piensa otro cerebro, su galaxia se aviva: el centro y el disco brillan más un momento.
       for (const [id, g] of galaxies) {
         let f = 0; for (const l of ls) if (l.brain === id) f += l.k; g.flash = Math.min(1.5, f);
-        g.mats[0].uniforms.uBright.value = 0.5 * (1 + 1.2 * g.flash); g.bulge.material.opacity = 0.55 * mix * (1 + 1.5 * g.flash);
+        g.mats[0].uniforms.uBright.value = g.base * (1 + 1.2 * g.flash); if (g.bulge) g.bulge.material.opacity = 0.55 * mix * (1 + 1.5 * g.flash);
       }
     },
-    update: (t: number) => {
+    update: (t: number, tideK = 1) => {
       for (const b of [body, heart]) if (b) b.material.uniforms.uTime.value = t;
-      for (const g of galaxies.values()) { g.spin.rotation.y = t * 0.022 * g.dir; g.mats[2].uniforms.uTime.value = t; }
+      for (const g of [...galaxies.values(), ...(home ? [home] : [])]) { g.spin.rotation.y = t * g.speed * g.dir; g.mats[2].uniforms.uTime.value = t; }
+      const s = tideState(t), hp = heart ? heart.position : { x: 0, y: 0, z: 0 };
+      TW0.set(s.w[0][0], s.w[0][1], s.w[0][2], s.w[0][3]); TW1.set(s.w[1][0], s.w[1][1], s.w[1][2], s.w[1][3]);
+      TC.set(hp.x, hp.y, hp.z, s.r[0]); TP.set(s.w[0][4], s.w[1][4], s.r[1]); sharedU.uTideK.value = tideK;
     },
     dispose: () => {
       for (const x of [...all, ...extras]) {

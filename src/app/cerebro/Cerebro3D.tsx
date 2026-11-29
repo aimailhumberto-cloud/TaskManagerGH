@@ -10,6 +10,7 @@ import { drawPanamaFlag, drawCanadaFlag, drawUSAFlag, drawBelizeFlag, drawTrinid
 import { cerebroTray } from './useCanvasRenderLoop';
 import { renderFormattedBody } from './bodyFormat';
 import { buildSpace, type Space } from './space3d';
+import { tideState, tideAt } from './tide';
 
 // 3D Plus (escondido): el cerebro en el espacio profundo. Se prende y se apaga con cinco toques seguidos en el fondo;
 // el navegador lo recuerda. El 3D normal (azul, de marca) sigue siendo el de siempre.
@@ -203,7 +204,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         let seed = 7; const rnd = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
         const glow = glowTexture(THREE);
         // layer: 0 = lo que se ve en el mapa; 1, 2… = capas abiertas en el 3D. born: cuándo nació (para que aparezca creciendo).
-        type N3 = { n: NodeData; pos: any; rad: number; mesh: any; face: any; halo: any; canvas: HTMLCanvasElement; tex: any; flash: number; fS: number; glow: number; gT: number; glowUntil: number; ring: string; label?: any; labelDy?: number; layer: number; born: number; brain?: string };
+        type N3 = { n: NodeData; pos: any; rad: number; mesh: any; face: any; halo: any; canvas: HTMLCanvasElement; tex: any; flash: number; fS: number; glow: number; gT: number; glowUntil: number; tide: number; ring: string; label?: any; labelDy?: number; layer: number; born: number; brain?: string };
         const n3 = new Map<string, N3>();
         const meshes: any[] = [];
         const sphereGeo = new THREE.SphereGeometry(1, 40, 28);
@@ -226,7 +227,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           const mesh = new THREE.Mesh(sphereGeo, mat); mesh.scale.setScalar(rad); mesh.position.copy(pos); mesh.userData.id = key; scene.add(mesh); meshes.push(mesh);
           const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color: new THREE.Color(fam.ring), transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false }));
           halo.scale.setScalar(rad * 3.2); halo.position.copy(pos); halo.renderOrder = -1; scene.add(halo);
-          const v: N3 = { n, pos, rad, mesh, face, halo, canvas, tex, flash: 0, fS: 0, glow: 0, gT: 0, glowUntil: 0, ring: fam.ring, layer, born: layer || brain ? performance.now() : 0, brain };
+          const v: N3 = { n, pos, rad, mesh, face, halo, canvas, tex, flash: 0, fS: 0, glow: 0, gT: 0, glowUntil: 0, tide: 0, ring: fam.ring, layer, born: layer || brain ? performance.now() : 0, brain };
           n3.set(key, v); return v;
         };
         const placeAt = (v: N3) => { v.mesh.position.copy(v.pos); v.face.position.copy(v.pos); v.halo.position.copy(v.pos); if (v.label) v.label.position.copy(v.pos).add(new THREE.Vector3(0, v.labelDy ?? -v.rad * 1.15, 0)); };
@@ -286,7 +287,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           space?.setBrain(shell.scale, coreV?.pos); // en 3D Plus la nebulosa crece con la membrana
           if (typeof relocateRef === 'function') relocateRef();
         };
-        let relocateRef: (() => void) | null = null;
+        let relocateRef: ((dur?: number) => void) | null = null;
         // El tronco: una envoltura angosta alrededor de la memoria temporal.
         if (stem.length) {
           const rows = Math.ceil(stem.length / 2);
@@ -298,7 +299,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         // (extraReach: el espacio que ocupan los otros cerebros alrededor; se declara más abajo)
         const fitView = () => {
           let hw = box.x * 1.16, top = box.y * 1.14, bot = -box.y * 1.14;
-          for (const v of n3.values()) { hw = Math.max(hw, Math.hypot(v.pos.x, v.pos.z) + v.rad); top = Math.max(top, v.pos.y + v.rad); bot = Math.min(bot, v.pos.y - v.rad - 0.9); }
+          for (const v of n3.values()) { if (v.brain) continue; hw = Math.max(hw, Math.hypot(v.pos.x, v.pos.z) + v.rad); top = Math.max(top, v.pos.y + v.rad); bot = Math.min(bot, v.pos.y - v.rad - 0.9); }
           hw += extraReach; top += extraReach * 0.4; bot -= extraReach * 0.4;
           const midY = (top + bot) / 2, hh = (top - bot) / 2;
           const vf = (camera.fov * Math.PI) / 360, hf = Math.atan(Math.tan(vf) * camera.aspect);
@@ -348,6 +349,15 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           return e;
         };
         for (const l of getLinks()) if (ids.has(l.source) && ids.has(l.target)) addEdge(l.source, l.target);
+        // Volver a trazar una conexión cuando sus esferas se movieron (sin crearla de nuevo).
+        const refreshEdge = (e: E3) => {
+          const A0 = e.va.pos, B0 = e.vb.pos;
+          const mid = A0.clone().add(B0).multiplyScalar(0.5); mid.add(mid.clone().normalize().multiplyScalar(A0.distanceTo(B0) * 0.18));
+          e.curve.v0.copy(A0).add(mid.clone().sub(A0).setLength(e.va.rad * 0.98)); e.curve.v1.copy(mid); e.curve.v2.copy(B0).add(mid.clone().sub(B0).setLength(e.vb.rad * 0.98));
+          const p = e.line.geometry.getAttribute('position'), q = new THREE.Vector3();
+          for (let i = 0; i <= 24; i++) { e.curve.getPoint(i / 24, q); p.setXYZ(i, q.x, q.y, q.z); }
+          p.needsUpdate = true; e.line.geometry.computeBoundingSphere();
+        };
         const removeEdge = (e: E3) => {
           scene.remove(e.line); e.line.geometry.dispose(); e.line.material.dispose(); seen.delete(e.k);
           const i = edges.indexOf(e); if (i >= 0) edges.splice(i, 1);
@@ -405,16 +415,17 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         const thoughts: Th[] = [];
         const ignite: { at: number; key: string; s: number; hold: number }[] = [];
         const lights: { x: number; y: number; z: number; r: number; k: number; brain?: string }[] = [];
-        const CLICK = { hop: 380, hold: 1100 }, DREAM = { hop: 560, hold: 750 };
+        const CLICK = { hop: 380, hold: 1100 }, DREAM = { hop: 450, hold: 650 };
         const zoneNear = (k: string) => (adj.get(k) || []).filter(e => !e.bridge).map(e => (e.a === k ? e.b : e.a));
         const dropThought = (t: Th) => { scene.remove(t.aura); t.aura.material.dispose(); const i = thoughts.indexOf(t); if (i >= 0) thoughts.splice(i, 1); };
-        const think = (key: string, s: number, o: { hop: number; hold: number }, withPulses = false) => {
+        // wide: también las vecinas de las vecinas (al tocar); los pensamientos sueltos son zonas chicas.
+        const think = (key: string, s: number, o: { hop: number; hold: number }, withPulses = false, wide = true) => {
           const v = n3.get(key); if (!v) return; const now = performance.now();
           // Tocar una esfera también la elige en el mapa y llega dos veces: la segunda no repite el pensamiento.
           if (thoughts.some(t => t.key === key && now - t.start < 700)) return;
           const r1 = [...new Set(zoneNear(key))].filter(x => x !== key && n3.has(x)).slice(0, 120);
           const seen1 = new Set([key, ...r1]), r2 = new Set<string>();
-          for (const x of r1) for (const y of zoneNear(x)) if (!seen1.has(y) && n3.has(y) && r2.size < 90) r2.add(y);
+          if (wide) for (const x of r1) for (const y of zoneNear(x)) if (!seen1.has(y) && n3.has(y) && r2.size < 90) r2.add(y);
           // La luz se abre como una ola: llega antes a lo cercano y después a lo lejano, no en saltos sueltos.
           let far = 1; for (const x of [...r1, ...r2]) far = Math.max(far, n3.get(x)!.pos.distanceTo(v.pos));
           const dn = (x: string) => n3.get(x)!.pos.distanceTo(v.pos) / far;
@@ -429,10 +440,10 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           const aura = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color: new THREE.Color(v.ring).lerp(new THREE.Color(0xffffff), 0.35), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
           aura.position.copy(c); aura.scale.setScalar(r * 2.6); aura.renderOrder = -2; scene.add(aura);
           thoughts.push({ key, pos: c, r, s, start: now, end: now + o.hop * 2.8 + o.hold, aura, brain: v.brain, strong: s >= 0.8 });
-          while (thoughts.length > 4) dropThought(thoughts[0]);
+          while (thoughts.length > 6) dropThought(thoughts.find(t => !t.strong) || thoughts[0]);
         };
-        // Qué zona piensa sola: una con varias conexiones, mejor si cambió hace poco (lo que el agente acaba de escribir,
-        // la memoria temporal). Una de cada seis veces, en otro cerebro.
+        // Qué zona piensa sola: una con algunas conexiones, mejor si cambió hace poco (lo que el agente acaba de escribir,
+        // la memoria temporal) y no una que acaba de pensar. Una de cada seis veces, en otro cerebro.
         const recency = (n: NodeData) => {
           if (n.memory_tier === 'working') return 0.6;
           const fm = n.frontmatter || {}, t = Date.parse(String(fm.updated_at || fm.updatedAt || ''));
@@ -443,21 +454,25 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           for (const [k, v] of n3) {
             if (!!v.brain !== others || v.n.type === 'core' || v.n.type === 'locked') continue;
             const d = zoneNear(k).length; if (d < 2) continue;
-            const w = Math.sqrt(d) * (1 + 3 * recency(v.n)); cand.push([k, w]); total += w;
+            const w = Math.pow(Math.min(d, 10), 0.7) * (1 + 3 * recency(v.n)) * (recentZones.includes(k) ? 0.15 : 1); cand.push([k, w]); total += w;
           }
           let x = Math.random() * total; for (const [k, w] of cand) { x -= w; if (x <= 0) return k; }
           return cand.length ? cand[cand.length - 1][0] : null;
         };
         // dimK: cuando se toca una esfera, lo que no es de su zona se atenúa un momento para que la zona resalte.
-        let nextDream = performance.now() + 5000 + Math.random() * 5000, busy = false, calmUntil = 0, dimK = 0;
-        let chain: { at: number; key: string } | null = null;
+        // Pensamientos sueltos: uno cada 3 a 6 segundos, a veces dos a la vez en lugares distintos (como un mar en calma).
+        let nextDream = performance.now() + 2500 + Math.random() * 1500, busy = false, dimK = 0;
+        const later: { at: number; key: string }[] = [], recentZones: string[] = [];
         const dream = (now: number) => {
           const k = pickZone(Math.random() < 0.17) || pickZone(false); if (!k) return;
-          think(k, 0.62, DREAM, true);
+          recentZones.push(k); if (recentZones.length > 8) recentZones.shift();
+          think(k, 0.55, DREAM, true, false);
+          // A veces una idea lleva a una zona vecina; a veces piensa en otro lugar al mismo tiempo.
           if (Math.random() < 0.35) {
             const nb = zoneNear(k).filter(x => n3.has(x) && n3.get(x)!.n.type !== 'core' && zoneNear(x).length >= 2);
-            if (nb.length) chain = { at: now + 1500 + Math.random() * 800, key: nb[Math.floor(Math.random() * nb.length)] };
+            if (nb.length) later.push({ at: now + 1200 + Math.random() * 700, key: nb[Math.floor(Math.random() * nb.length)] });
           }
+          if (Math.random() < 0.3) { const k2 = pickZone(false); if (k2 && k2 !== k) later.push({ at: now + 400 + Math.random() * 500, key: k2 }); }
         };
         const stepThoughts = (now: number) => {
           for (let i = ignite.length - 1; i >= 0; i--) {
@@ -465,10 +480,10 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
             const v = n3.get(q.key); if (!v) continue;
             v.gT = Math.max(v.gT, q.s); v.glowUntil = Math.max(v.glowUntil, now + q.hold);
           }
-          // Mientras se gira o se está dentro de una esfera, no piensa solo (y nunca con «reducir movimiento»).
-          const calm = busy || now < calmUntil || !!insideId || !!fly || reduce;
-          if (now >= nextDream) { nextDream = now + 10000 + Math.random() * 10000; if (!calm && thoughts.length < 2) dream(now); }
-          if (chain && now >= chain.at) { const c = chain; chain = null; if (!calm) think(c.key, 0.5, DREAM, true); }
+          // Mientras se arrastra o la cámara viaja, espera (y nunca con «reducir movimiento»); al soltar sigue enseguida.
+          const calm = busy || !!fly || reduce;
+          if (now >= nextDream) { nextDream = now + 3000 + Math.random() * 3000; if (!calm && thoughts.filter(t => !t.strong).length < 3) dream(now); }
+          for (let i = later.length - 1; i >= 0; i--) if (now >= later[i].at) { const c = later.splice(i, 1)[0]; if (!calm) { recentZones.push(c.key); think(c.key, 0.48, DREAM, true, false); } }
           lights.length = 0; dimK = 0;
           for (const t of [...thoughts]) {
             const a = now - t.start, up = Math.min(1, a / 600), e = now < t.end ? up * up * (3 - 2 * up) : Math.exp(-(now - t.end) / 1000);
@@ -479,6 +494,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
             const flick = a < 900 ? 1 - (1 - a / 900) * 0.4 * (1 - Math.sin((a / 900) * Math.PI * 3 - Math.PI / 2)) : 1; // dos o tres latidos suaves
             lights.push({ x: t.pos.x, y: t.pos.y, z: t.pos.z, r: t.r * 0.9, k: e * t.s * flick, brain: t.brain });
           }
+          lights.sort((p, q) => q.k - p.k); // la nebulosa toma las cuatro más fuertes
         };
 
         // ---- Capas: cada «+ Capa» trae lo que está conectado a lo que ya se ve, un salto más afuera, hasta el cerebro completo ----
@@ -567,6 +583,8 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         const coreV = core ? n3.get(core.id) : undefined;
         let space: Space | null = null, plusMix = 0, plusTarget = 0, haloK = 1, themeM = 0;
         const galaxyR = (o: OB) => o.rB * 1.75;
+        // En 3D Plus los otros cerebros quedan más lejos (galaxias al fondo) y el encuadre es tu cerebro.
+        let farK = 1, farReach = 0;
         const ensureSpace = () => {
           if (space) return;
           space = buildSpace(THREE, { renderer, mobile: W() < 768, pixelRatio: renderer.getPixelRatio() }); space.add(scene);
@@ -588,8 +606,9 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           space?.setMix(m);
         };
         const setPlusMode = (on: boolean, instant = false) => {
-          plusTarget = on ? 1 : 0; if (on) ensureSpace();
+          plusTarget = on ? 1 : 0; if (on) ensureSpace(); farK = on ? 2.2 : 1;
           if (instant || reduce) { plusMix = plusTarget; applyTheme(plusMix); }
+          if (!instant) { relocateRef?.(1700); refit(1700); }
         };
         if (readPlus()) setPlusMode(true, true);
         togglePlusRef.current = () => {
@@ -606,7 +625,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         controls.addEventListener('start', () => { controls.autoRotate = false; if (idle) clearTimeout(idle); });
         controls.addEventListener('end', () => { if (idle) clearTimeout(idle); idle = window.setTimeout(() => { controls.autoRotate = !reduce; }, 6000); });
         controls.addEventListener('start', () => { busy = true; });
-        controls.addEventListener('end', () => { busy = false; calmUntil = performance.now() + 4000; });
+        controls.addEventListener('end', () => { busy = false; });
         const ray = new THREE.Raycaster(); let down: { x: number; y: number } | null = null;
         const onDown = (e: PointerEvent) => { down = { x: e.clientX, y: e.clientY }; };
         const onUp = (e: PointerEvent) => {
@@ -719,7 +738,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           controls.rotateSpeed = 1; camera.fov = 50; camera.updateProjectionMatrix(); controls.enableZoom = true; controls.enablePan = true; controls.autoRotateSpeed = 0.55;
           clearRingLabels(); clearTubes();
           const back = overview || fitView();
-          flyTo(back.pos, back.target, 1200, () => { controls.minDistance = 8; controls.maxDistance = MAXD; controls.autoRotate = !reduce; });
+          flyTo(back.pos, back.target, 1200, () => { controls.minDistance = 8; controls.maxDistance = Math.max(MAXD, farReach * 1.5); controls.autoRotate = !reduce; });
         };
         enterRef.current = enter; exitRef.current = exit; backRef.current = goBack; wideRef.current = toggleWide;
         const onWheel = (e: WheelEvent) => { if (!insideId) return; e.preventDefault(); if (!fly) pullBy(Math.max(-3, Math.min(3, (e.deltaY * (e.deltaMode === 1 ? 33 : 1)) / 100))); };
@@ -733,7 +752,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         renderer.domElement.addEventListener('touchmove', onTouchMove, { passive: true });
         renderer.domElement.addEventListener('touchend', onTouchEnd);
         // Volver a ver el cerebro entero (botón «Encuadrar», doble toque en el fondo, o al cambiar el tamaño de la pantalla).
-        const refit = (dur = 900) => { if (insideId) return; const f = fitView(); controls.maxDistance = Math.max(MAXD, f.d * 1.6); flyTo(f.pos, f.target, dur); };
+        const refit = (dur = 900) => { if (insideId) return; const f = fitView(); controls.maxDistance = Math.max(MAXD, f.d * 1.6, farReach * 1.5); flyTo(f.pos, f.target, dur); };
         fitRef.current = () => refit();
         let lastSize = `${W()}x${H()}`;
         const onResize = () => {
@@ -766,26 +785,48 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           Object.assign(div.style, { color: '#f5f3ff', font: '700 12px Poppins, system-ui, sans-serif', padding: '3px 10px', borderRadius: '999px', background: 'rgba(4,10,28,0.8)', border: `1px solid ${color}`, whiteSpace: 'nowrap' });
           v.labelDy = v.rad * 1.6 + 0.6; const lab = new CSS2DObject(div); lab.position.copy(v.pos).add(new THREE.Vector3(0, v.labelDy, 0)); scene.add(lab); v.label = lab;
         };
+        const ownFitD = () => { const e = extraReach; extraReach = 0; const d = fitView().d; extraReach = e; return d; };
         const centerFor = (i: number, nB: number, rB: number) => {
-          const ang = (i / nB) * Math.PI * 2, dist = box.x * 1.14 + rB * 1.25 + 4;
-          return new THREE.Vector3(Math.cos(ang) * dist, (i % 2 ? -1 : 1) * box.y * 0.22, Math.sin(ang) * dist * 0.8);
+          // En 3D Plus quedan bien afuera de donde gira la cámara (si no, al girar pasaría por encima de una galaxia).
+          const near0 = box.x * 1.14 + rB * 1.25 + 4, ang = (i / nB) * Math.PI * 2;
+          const dist = farK > 1 ? Math.max(near0 * farK, ownFitD() * 1.5 + rB * 1.75 + 4) : near0;
+          return new THREE.Vector3(Math.cos(ang) * dist, (i % 2 ? -1 : 1) * box.y * 0.22 * farK, Math.sin(ang) * dist * 0.8);
         };
-        const measureReach = () => { let reach = 0; for (const o of obs) reach = Math.max(reach, Math.hypot(o.c.x, o.c.z) + o.rB * 1.25 - box.x * 1.16); extraReach = obs.length ? reach + 1 : 0; };
-        // Cuando el cerebro propio crece (capas), los otros se corren hacia afuera con todo: fichas, membrana, tronco y conexiones.
-        const relocateBrains = () => {
+        // Lo que ocupan los otros cerebros donde VAN a quedar (para el encuadre y hasta dónde se puede alejar la cámara).
+        // En 3D Plus el encuadre es tu cerebro: las otras galaxias quedan al fondo y aparecen al girar.
+        const measureReach = () => {
+          let reach = 0; farReach = 0;
+          for (const o of obs) { const c = centerFor(o.i, obs.length, o.rB); reach = Math.max(reach, Math.hypot(c.x, c.z) + o.rB * 1.25 - box.x * 1.16); farReach = Math.max(farReach, c.length() + galaxyR(o)); }
+          extraReach = obs.length && farK === 1 ? reach + 1 : 0;
+        };
+        // Mover un cerebro entero (fichas, membrana, galaxia y conexiones) sin rehacer nada: solo se corren de lugar.
+        const shiftBrain = (o: OB, c: any) => {
+          const d = c.clone().sub(o.c); if (d.lengthSq() < 1e-8) return;
+          o.c.copy(c); o.shell.position.copy(c); space?.moveGalaxy(o.id, c);
+          for (const v of n3.values()) if (v.brain === o.id) { v.pos.add(d); placeAt(v); }
+          if (insideId && n3.get(insideId)?.brain === o.id) { camera.position.add(d); controls.target.add(d); }
+          for (const e of edges) if (e.va.brain === o.id || e.vb.brain === o.id) refreshEdge(e);
+        };
+        type Mv = { o: OB; from: any; to: any; start: number; dur: number };
+        let moves: Mv[] = [];
+        // Cuando el cerebro propio crece (capas) o se cambia a 3D Plus, los otros se van a su nuevo lugar de a poco.
+        const relocateBrains = (dur = 900) => {
+          let any = false;
           for (const o of obs) {
-            const c2 = centerFor(o.i, obs.length, o.rB), d = c2.clone().sub(o.c); if (d.length() < 0.3) continue;
-            o.c.copy(c2); o.shell.position.copy(c2); space?.moveGalaxy(o.id, c2);
-            const keys = new Set<string>();
-            for (const [k, v] of n3) if (v.brain === o.id) { v.pos.add(d); placeAt(v); keys.add(k); }
-            const redo = edges.filter(e => keys.has(e.a) || keys.has(e.b)).map(e => ({ a: e.a, b: e.b, bridge: !!e.bridge, trunk: trunks.includes(e) }));
-            for (const e of edges.filter(e => keys.has(e.a) || keys.has(e.b))) removeEdge(e);
-            for (let j = trunks.length - 1; j >= 0; j--) if (!edges.includes(trunks[j])) trunks.splice(j, 1);
-            for (const r of redo) { const e = addEdge(r.a, r.b, r.bridge); if (e && r.trunk) trunks.push(e); }
+            const to = centerFor(o.i, obs.length, o.rB); if (to.distanceTo(o.c) < 0.3) continue;
+            moves = moves.filter(mv => mv.o !== o); moves.push({ o, from: o.c.clone(), to, start: performance.now(), dur: reduce ? 1 : dur }); any = true;
           }
-          for (const t of trunkTubes.splice(0)) { scene.remove(t); t.geometry.dispose(); t.material.dispose(); }
-          for (const e of trunks) tube(e, 0.1, 0.4, trunkTubes);
+          if (any) { clearTubes(); for (const t of trunkTubes.splice(0)) { scene.remove(t); t.geometry.dispose(); t.material.dispose(); } }
           measureReach();
+        };
+        const stepMoves = (now: number) => {
+          if (!moves.length) return;
+          for (const mv of [...moves]) {
+            const u = Math.min(1, (now - mv.start) / mv.dur), e = u * u * (3 - 2 * u);
+            shiftBrain(mv.o, mv.from.clone().lerp(mv.to, e));
+            if (u >= 1) moves.splice(moves.indexOf(mv), 1);
+          }
+          if (!moves.length) for (const e of trunks) tube(e, 0.1, 0.4, trunkTubes); // el tronco de luz, ya en su lugar
         };
         relocateRef = relocateBrains;
         const loadOtherBrains = async () => {
@@ -830,7 +871,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         let raf = 0, last = performance.now(), lastAmbient = 0, lastTrunk = 0;
         const tick = (now: number) => {
           const rawDt = Math.max(0, now - last), dt = Math.min(64, rawDt); last = now;
-          stepThoughts(now);
+          stepThoughts(now); stepMoves(now);
           for (let i = pulses.length - 1; i >= 0; i--) {
             const p = pulses[i]; p.t += (p.sp * dt) / 900;
             const fwd = p.e.a === p.from;
@@ -845,7 +886,8 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
             const floor = mine ? 0.6 : e.bridge ? 0.4 : near ? 0.32 : focus ? 0.06 : 0.2; // desde adentro, sus conexiones se ven como rayos
             // Tras un pulso, la raya queda encendida un momento y luego baja a su nivel.
             // Dentro de una zona que está pensando, sus conexiones se encienden.
-            const zg = Math.min(e.va.glow, e.vb.glow), lit = Math.max(floor * (1 - 0.8 * dimK * Math.max(0, 1 - zg * 3)), 0.15 + 0.7 * zg);
+            const zg = Math.min(e.va.glow, e.vb.glow), tw = Math.min(e.va.tide, e.vb.tide);
+            const lit = Math.max(floor * (1 - 0.8 * dimK * Math.max(0, 1 - zg * 3)) + 0.2 * tw, 0.15 + 0.7 * zg);
             if (e.line.material.opacity > lit) e.line.material.opacity = Math.max(lit, e.line.material.opacity - dt * 0.0007);
             else e.line.material.opacity = lit;
           }
@@ -884,9 +926,12 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           }
           if (!reduce) dust.rotation.y += dt * 0.000015;
           // La niebla se ajusta a qué tan lejos está la cámara: de lejos (celular de pie, o alejándose) el cerebro no se apaga.
-          scene.fog.density = 0.028 * Math.min(1, 34 / Math.max(1, camera.position.distanceTo(controls.target)));
+          scene.fog.density = 0.028 * Math.min(1, 34 / Math.max(1, camera.position.distanceTo(controls.target))) * (1 - 0.65 * themeM); // en Plus menos, para ver las galaxias lejanas
           const k = Math.pow(0.93, dt / 16), time = now / 1000;
+          // La marea: olas de luz suaves que cruzan el cerebro sin parar (calmo pero en movimiento).
+          const ts = reduce ? null : tideState(time), tc = coreV ? coreV.pos : new THREE.Vector3();
           for (const v of n3.values()) {
+            v.tide = ts ? tideAt(ts, v.pos.x, v.pos.y, v.pos.z, tc.x, tc.y, tc.z) : 0;
             v.flash *= k; if (now > v.glowUntil) v.gT *= Math.exp(-dt / 950);
             // Se enciende y se apaga suave, aunque se prendan cientos a la vez (antes saltaba de golpe y se veía tosco).
             v.glow += (v.gT - v.glow) * (1 - Math.exp(-dt / 280)); v.fS += (v.flash - v.fS) * (1 - Math.exp(-dt / 120));
@@ -899,9 +944,9 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
             // Muy cerca de la cámara el halo se apaga: si no, vela la cara de la esfera.
             const near = Math.max(0.12, Math.min(1, (camera.position.distanceTo(v.pos) - v.rad * 1.2) / (v.rad * 6)));
             const dimV = dimK * Math.max(0, 1 - v.glow * 3); // fuera de la zona que piensa
-            v.halo.scale.setScalar(sc * (3.2 + v.fS * 1.6 + v.glow * 1.6)); v.halo.material.opacity = ((base + 0.7 * v.fS) * haloK * (1 - 0.85 * dimV) + 0.65 * v.glow) * near;
+            v.halo.scale.setScalar(sc * (3.2 + v.fS * 1.6 + v.glow * 1.6 + v.tide * 0.5)); v.halo.material.opacity = ((base + 0.7 * v.fS + 0.3 * v.tide) * haloK * (1 - 0.85 * dimV) + 0.65 * v.glow) * near;
             v.face.material.opacity = (focus && !inRing && !inFar ? Math.min(1, 0.3 + 0.7 * Math.max(v.fS, v.glow)) : 1) * (1 - 0.6 * dimV);
-            v.mesh.material.emissiveIntensity = 0.1 + 0.9 * v.fS + 0.7 * v.glow;
+            v.mesh.material.emissiveIntensity = 0.1 + 0.9 * v.fS + 0.7 * v.glow + 0.35 * v.tide;
           }
           if (!reduce && trunks.length && now - lastTrunk > 2300) { lastTrunk = now; const e = trunks[Math.floor(Math.random() * trunks.length)]; shoot(e, Math.random() < 0.6 ? e.a : e.b, 2, 0.95, 0.55); }
           if (!reduce && now - lastAmbient > 1600 && pulses.length < 10 && nodes.length) {
@@ -917,7 +962,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
             applyTheme(plusMix * plusMix * (3 - 2 * plusMix));
           }
           controls.update();
-          if (space && plusMix > 0) { space.follow(camera.position); space.update(reduce ? 0 : now / 1000); space.setLights(lights); }
+          if (space && plusMix > 0) { space.follow(camera.position); space.update(reduce ? 0 : now / 1000, reduce ? 0 : 1); space.setLights(lights); }
           composer.render(); labels.render(scene, camera);
           raf = requestAnimationFrame(tick);
         };
