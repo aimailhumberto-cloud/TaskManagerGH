@@ -9,6 +9,12 @@ import { drawBubble, familyOf } from './bubbleArt';
 import { drawPanamaFlag, drawCanadaFlag, drawUSAFlag, drawBelizeFlag, drawTrinidadFlag } from './nodeArt';
 import { cerebroTray } from './useCanvasRenderLoop';
 import { renderFormattedBody } from './bodyFormat';
+import { buildSpace, type Space } from './space3d';
+
+// 3D Plus (escondido): el cerebro en el espacio profundo. Se prende y se apaga con cinco toques seguidos en el fondo;
+// el navegador lo recuerda. El 3D normal (azul, de marca) sigue siendo el de siempre.
+const PLUS_KEY = 'cerebro3d.plus';
+const readPlus = () => { try { return window.localStorage.getItem(PLUS_KEY) === '1'; } catch { return false; } };
 
 interface Props {
   getNodes: () => NodeData[];
@@ -121,6 +127,10 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
   };
   const [layerInfo, setLayerInfo] = useState<{ shown: number; total: number; count: number; full: boolean; loose?: boolean } | null>(null);
   const insideRef = useRef<string | null>(null);
+  const [plus, setPlus] = useState<boolean>(readPlus);
+  const [toast, setToast] = useState<string | null>(null);
+  const togglePlusRef = useRef<() => void>(() => {});
+  useEffect(() => { if (!toast) return; const t = window.setTimeout(() => setToast(null), 2600); return () => window.clearTimeout(t); }, [toast]);
   const nameOf = (n: NodeData) => (n.type === 'locked' ? L('Ficha privada', 'Private note') : String(n.title || n.id).replace(/^[A-Za-z ]+:\s*/, ''));
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key !== 'Escape') return; e.preventDefault(); if (insideRef.current) exitRef.current(); else onClose(); };
@@ -155,10 +165,22 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         Object.assign(labels.domElement.style, { position: 'absolute', inset: '0', pointerEvents: 'none' });
         host.appendChild(labels.domElement);
         const scene = new THREE.Scene(); scene.fog = new THREE.FogExp2(0x040a1c, 0.028); // atmósfera: lo lejano se apaga hacia el azul oscuro
-        const camera = new THREE.PerspectiveCamera(50, W() / H(), 0.1, 400); // En pantallas angostas (celular de pie) la cámara se aleja para que quepa todo el cerebro.
-        scene.add(new THREE.AmbientLight(0x9fbfff, 0.7));
+        const camera = new THREE.PerspectiveCamera(50, W() / H(), 0.1, 1600); // En pantallas angostas (celular de pie) la cámara se aleja para que quepa todo el cerebro.
+        const amb = new THREE.AmbientLight(0x9fbfff, 0.7); scene.add(amb);
         const key = new THREE.PointLight(0xffffff, 90, 0, 2); key.position.set(12, 16, 24); scene.add(key);
         const rim = new THREE.PointLight(0x4cc9ff, 55, 0, 2); rim.position.set(-18, -10, -16); scene.add(rim);
+        // Sol (solo en 3D Plus): una luz fuerte de arriba a la izquierda que va con la mirada, así cada esfera queda con un
+        // lado iluminado y el otro en sombra, como una luna, desde donde se la mire.
+        const sun = new THREE.DirectionalLight(0xfff2e0, 0); sun.position.set(-7, 5, 5);
+        const sunAim = new THREE.Object3D(); camera.add(sun); camera.add(sunAim); sun.target = sunAim; scene.add(camera);
+        const faceU = { uSun: { value: new THREE.Vector3(-0.7, 0.5, 0.5).normalize() }, uPlus: { value: 0 } };
+        // La cara de cada esfera recibe esa misma luz: se calcula como si fuera una bola (la orilla del lado contrario se oscurece).
+        const shadeFace = (sh: any) => {
+          sh.uniforms.uSun = faceU.uSun; sh.uniforms.uPlus = faceU.uPlus;
+          sh.fragmentShader = 'uniform vec3 uSun; uniform float uPlus;\n' + sh.fragmentShader.replace('#include <opaque_fragment>',
+            'if (uPlus > 0.001) { vec2 sp = (vMapUv - 0.5) * 2.12; float rr = min(1.0, dot(sp, sp)); vec3 nn = vec3(sp, sqrt(1.0 - rr));\n' +
+            '  float lit = smoothstep(-0.3, 0.62, dot(nn, uSun)); outgoingLight *= mix(1.0, 0.24 + 0.9 * lit, uPlus); }\n#include <opaque_fragment>');
+        };
 
         // ---- Fichas: posiciones a partir del mapa, con profundidad por familia ----
         const all = getNodes().filter(n => !n.hiddenByFilter && n.type !== 'region');
@@ -189,7 +211,8 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           const fam = familyOf(n.type);
           const canvas = faceCanvas(n, layer || brain ? FACE_SMALL : FACE);
           const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
-          const face = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false }));
+          const faceMat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false }); faceMat.onBeforeCompile = shadeFace;
+          const face = new THREE.Sprite(faceMat);
           // La cara va encima de su vidrio (si no, el vidrio la vela de cerca); el reflejo ya va pintado en la cara.
           face.scale.setScalar(rad * 1.9); face.position.copy(pos); face.renderOrder = 2; scene.add(face);
           const mat = new THREE.MeshPhysicalMaterial({ color: new THREE.Color(fam.ring), roughness: 0.08, metalness: 0.0, clearcoat: 1, clearcoatRoughness: 0.06, transparent: true, opacity: 0.16, emissive: new THREE.Color(fam.fill), emissiveIntensity: 0.1, depthWrite: false });
@@ -449,6 +472,34 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         // ---- Resplandor, controles y selección ----
         const composer = new EffectComposer(renderer); composer.addPass(new RenderPass(scene, camera));
         const bloom = new UnrealBloomPass(new THREE.Vector2(W(), H()), 0.45, 0.4, 0.78); composer.addPass(bloom); composer.addPass(new OutputPass());
+
+        // ---- 3D Plus: el espacio profundo. Cruza suave entre los dos (fondo, luces, membrana, polvo y caras) ----
+        const C = (h: number) => new THREE.Color(h);
+        const TH = { bg: [C(0x040a1c), C(0x000000)], amb: [C(0x9fbfff), C(0x8796b8)], mem: [C(0x3fa9ff), C(0x6d7fd6)], dust: [C(0x8fd8ff), C(0xdfe8ff)], fis: [C(0x5fb8ff), C(0x7f8fe0)] };
+        const tmpC = new THREE.Color();
+        let space: Space | null = null, plusMix = 0, plusTarget = 0, haloK = 1;
+        const ensureSpace = () => { if (!space) { space = buildSpace(THREE, { renderer, mobile: W() < 768, pixelRatio: renderer.getPixelRatio() }); space.add(scene); space.setMix(plusMix); } };
+        const applyTheme = (m: number) => {
+          tmpC.copy(TH.bg[0]).lerp(TH.bg[1], m); renderer.setClearColor(tmpC, 1); scene.fog.color.copy(tmpC); // lo lejano se apaga hacia el negro
+          amb.color.copy(TH.amb[0]).lerp(TH.amb[1], m); amb.intensity = 0.7 - 0.48 * m;
+          key.intensity = 90 - 60 * m; rim.intensity = 55 - 40 * m; sun.intensity = 2.6 * m;
+          membraneMat.uniforms.color.value.copy(TH.mem[0]).lerp(TH.mem[1], m); membraneMat.uniforms.strength.value = 0.26 - 0.13 * m;
+          dust.material.color.copy(TH.dust[0]).lerp(TH.dust[1], m); dust.material.opacity = 0.55 - 0.3 * m;
+          fissure.material.color.copy(TH.fis[0]).lerp(TH.fis[1], m); fissure.material.opacity = 0.22 - 0.1 * m;
+          faceU.uPlus.value = m; haloK = 1 - 0.45 * m;
+          bloom.threshold = 0.78 + 0.08 * m; bloom.strength = 0.45 + 0.12 * m;
+          space?.setMix(m);
+        };
+        const setPlusMode = (on: boolean, instant = false) => {
+          plusTarget = on ? 1 : 0; if (on) ensureSpace();
+          if (instant || reduce) { plusMix = plusTarget; applyTheme(plusMix); }
+        };
+        if (readPlus()) setPlusMode(true, true);
+        togglePlusRef.current = () => {
+          const on = plusTarget < 0.5; setPlusMode(on);
+          try { window.localStorage.setItem(PLUS_KEY, on ? '1' : '0'); } catch { /* sin memoria del navegador: dura hasta cerrar */ }
+          setPlus(on); setToast(on ? '3D Plus' : L('3D normal', 'Standard 3D'));
+        };
         const controls = new OrbitControls(camera, renderer.domElement);
         const MAXD = Math.max(70, fit0.d * 1.6);
         controls.target.copy(fit0.target);
@@ -464,7 +515,12 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           const r = renderer.domElement.getBoundingClientRect();
           ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
           const hit = ray.intersectObjects(meshes.filter(m => m.visible), false)[0];
-          if (!hit) { const t = performance.now(); if (t - lastEmpty < 380 && !insideId) refit(); lastEmpty = t; return; }
+          if (!hit) {
+            // Cinco toques seguidos en el fondo prenden o apagan el 3D Plus; dos, encuadran.
+            const t = performance.now(); eggTaps = t - lastEmpty < 450 ? eggTaps + 1 : 1;
+            if (eggTaps >= 5) { eggTaps = 0; togglePlusRef.current(); } else if (t - lastEmpty < 380 && !insideId) refit();
+            lastEmpty = t; return;
+          }
           const v = n3.get(hit.object.userData.id);
           // Desde adentro, tocar otra esfera es saltar a ella (viajando por la conexión).
           const vk = hit.object.userData.id as string;
@@ -475,7 +531,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
             const nowT = performance.now(); if (lastTap.id === vk && nowT - lastTap.t < 380) enter(vk); lastTap = { id: vk, t: nowT };
           }
         };
-        let lastTap = { id: '', t: 0 }, lastEmpty = 0;
+        let lastTap = { id: '', t: 0 }, lastEmpty = 0, eggTaps = 0;
         const select = (v: N3) => {
           if (v.brain && v.n.type === 'locked') { setOtherCard({ title: L('Ficha privada', 'Private note'), body: L('Su dueño no la comparte contigo. Ves que existe y con qué se conecta, pero no su contenido.', 'Its owner does not share it with you. You see that it exists and what it connects to, but not its content.') }); return; }
           if (v.brain) openOtherRef.current(v.brain, v.n.id, nameOf(v.n)); else { setOtherCard(null); onSelect(v.n); }
@@ -675,7 +731,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         // ---- Cuadro a cuadro ----
         let raf = 0, last = performance.now(), lastAmbient = 0, lastTrunk = 0;
         const tick = (now: number) => {
-          const dt = Math.min(64, now - last); last = now;
+          const rawDt = Math.max(0, now - last), dt = Math.min(64, rawDt); last = now;
           for (let i = pulses.length - 1; i >= 0; i--) {
             const p = pulses[i]; p.t += (p.sp * dt) / 900;
             const fwd = p.e.a === p.from;
@@ -737,7 +793,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
             const base = focus ? (inRing ? 0.3 : inFar ? 0.24 : 0.05) : 0.18;
             // Muy cerca de la cámara el halo se apaga: si no, vela la cara de la esfera.
             const near = Math.max(0.12, Math.min(1, (camera.position.distanceTo(v.pos) - v.rad * 1.2) / (v.rad * 6)));
-            v.halo.scale.setScalar(sc * (3.2 + v.flash * 2)); v.halo.material.opacity = (base + 0.7 * v.flash) * near;
+            v.halo.scale.setScalar(sc * (3.2 + v.flash * 2)); v.halo.material.opacity = (base + 0.7 * v.flash) * near * haloK;
             v.face.material.opacity = focus && !inRing && !inFar ? 0.3 + 0.7 * v.flash : 1;
             v.mesh.material.emissiveIntensity = 0.1 + 0.9 * v.flash;
           }
@@ -748,7 +804,13 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
             const outs = adj.get(n.id) || []; const e = outs[Math.floor(Math.random() * outs.length)];
             if (e) fire(n.id, 2 - 1, null, 0.5);
           }
-          controls.update(); composer.render(); labels.render(scene, camera);
+          if (plusMix !== plusTarget) {
+            const st = Math.min(250, rawDt) / 1700; plusMix // por reloj: dura lo mismo en un equipo lento = plusTarget > plusMix ? Math.min(plusTarget, plusMix + st) : Math.max(plusTarget, plusMix - st);
+            applyTheme(plusMix * plusMix * (3 - 2 * plusMix));
+          }
+          controls.update();
+          if (space && plusMix > 0) space.follow(camera.position);
+          composer.render(); labels.render(scene, camera);
           raf = requestAnimationFrame(tick);
         };
         raf = requestAnimationFrame(tick);
@@ -761,7 +823,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           renderer.domElement.removeEventListener('pointerdown', onDown); renderer.domElement.removeEventListener('pointerup', onUp);
           renderer.domElement.removeEventListener('wheel', onWheel); renderer.domElement.removeEventListener('touchstart', onTouchStart);
           renderer.domElement.removeEventListener('touchmove', onTouchMove); renderer.domElement.removeEventListener('touchend', onTouchEnd);
-          controls.dispose(); composer.dispose?.();
+          controls.dispose(); composer.dispose?.(); space?.dispose();
           scene.traverse((o: any) => { o.geometry?.dispose?.(); if (o.material) { (Array.isArray(o.material) ? o.material : [o.material]).forEach((m: any) => { m.map?.dispose?.(); m.dispose?.(); }); } });
           renderer.dispose(); host.innerHTML = '';
         };
@@ -775,8 +837,15 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
   }, []);
 
   return (
-    <div className="absolute inset-0 z-30" style={{ background: '#040a1c' }}>
+    <div className="absolute inset-0 z-30" style={{ background: plus ? '#000000' : '#040a1c' }}>
       <div ref={hostRef} className="absolute inset-0" />
+      {/* 3D Plus: solo se ve quien lo prendió; tocar la etiqueta vuelve al 3D normal. */}
+      {plus && state === 'listo' && (
+        <button type="button" onClick={() => togglePlusRef.current()} title={L('Volver al 3D normal', 'Back to standard 3D')} className="absolute top-3 right-3 px-3 py-1.5 rounded-full bg-black/70 hover:bg-black border border-white/15 text-[11px] text-slate-300 font-semibold tracking-wide flex items-center gap-1.5">
+          <span aria-hidden="true">✦</span>3D Plus<span aria-hidden="true" className="text-slate-500 ml-0.5">×</span>
+        </button>
+      )}
+      {toast && <div role="status" className="absolute top-24 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-black/80 border border-white/15 text-sm text-slate-100 font-semibold tracking-wider pointer-events-none">✦ {toast}</div>}
       {state === 'cargando' && <div className="absolute inset-0 flex items-center justify-center text-sky-200 text-sm">{L('Cargando el cerebro en 3D…', 'Loading the brain in 3D…')}</div>}
       {state === 'error' && <div className="absolute inset-0 flex items-center justify-center p-6 text-center text-sky-200 text-sm">{L('Este navegador no pudo abrir la vista 3D. Vuelve al mapa.', 'This browser could not open the 3D view. Go back to the map.')}</div>}
       <div className="absolute top-14 left-1/2 -translate-x-1/2 w-max max-w-[90%] px-3 py-1 rounded-full bg-gray-900/80 border border-sky-800 text-[11px] text-sky-200 pointer-events-none text-center">
