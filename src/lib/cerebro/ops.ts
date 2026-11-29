@@ -19,7 +19,7 @@ const shareList = (v: unknown): string[] => (Array.isArray(v) ? v : typeof v ===
 import { actorLabel } from '../actor';
 import type { ToolDef } from './ollama';
 import { tr, tw } from '../reqLang';
-import { structure, creatableType, canonRelation, relationNames, relationFits, PROTECTED_FIELDS } from './structure';
+import { structure, creatableType, creatableNames, canonRelation, relationNames, relationFits, PROTECTED_FIELDS } from './structure';
 import { checkOrigin, stampFields, stampRelation, dropRelationSource, markFieldsVerified, stampText, ORIGIN_HELP } from './origin';
 
 export interface Op { name: string; args: Record<string, any> }
@@ -109,7 +109,12 @@ export function validateOp(op: Op, created: Set<string> = new Set()): string | n
     const bad = Object.keys(a.campos).filter(k => PROTECTED.has(k) || !/^[a-z][a-z0-9_]{1,60}$/.test(k)); if (bad.length) return tr(`actualizar_campos: no se pueden cambiar ${bad.join(', ')}.`, `actualizar_campos: these cannot be changed: ${bad.join(', ')}.`);
   }
   if (op.name === 'crear_ficha') {
-    if (!creatableType(a.tipo)) return tr(`crear_ficha: tipo «${a.tipo}» no permitido.`, `crear_ficha: type “${a.tipo}” is not allowed.`);
+    if (!creatableType(a.tipo)) {
+      // Una matriz o grupo (dueño de varias cadenas o empresas) no tiene tipo propio: es una empresa y la pertenencia es belongs_to.
+      const grupo = /group|grupo|holding|matriz|parent|client_group/i.test(String(a.tipo));
+      return tr(`crear_ficha: tipo «${a.tipo}» no permitido. Tipos que se pueden crear: ${creatableNames()}.${grupo ? ' Para una matriz o grupo comercial usa customer (o distributor u organization, según lo que sea) y conecta cada cadena o empresa con belongs_to («pertenece a»), no con supplies_client.' : ''}`,
+        `crear_ficha: type “${a.tipo}” is not allowed. Types that can be created: ${creatableNames()}.${grupo ? ' For a parent company or commercial group use customer (or distributor or organization, whichever it is) and connect each chain or company with belongs_to (“belongs to”), not with supplies_client.' : ''}`);
+    }
     const id = newId(a.tipo, String(a.nombre)); if (nodeOk(id) || created.has(id)) return tr(`crear_ficha: ya existe la ficha «${id}». Úsala en vez de crear otra.`, `crear_ficha: the note “${id}” already exists. Use it instead of creating another.`);
     const same = loadBrainGraph().allNodes?.find(n => n.type === a.tipo && slug(String(n.title).replace(/^[A-Za-z ]+:\s*/, '')) === slug(String(a.nombre)));
     if (same) return tr(`crear_ficha: ya existe «${same.title}» (${same.id}). Úsala en vez de crear otra.`, `crear_ficha: “${same.title}” (${same.id}) already exists. Use it instead of creating another.`);

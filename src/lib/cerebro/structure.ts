@@ -263,6 +263,8 @@ export function resetStructureCache() { cache.clear(); }
 // ---------- Consultas ----------
 /** El tipo, solo si el Cerebro puede crear fichas de él. */
 export const creatableType = (t: unknown): TypeDef | undefined => { const d = structure().types[String(t)]; return d && d.creatable ? d : undefined; };
+/** Los tipos que se pueden crear, separados por coma (para decírselo a quien pidió uno que no se puede). */
+export const creatableNames = (): string => Object.entries(structure().types).filter(([, d]) => d.creatable).map(([k]) => k).join(', ');
 /** Relación vigente: si el nombre es una equivalencia vieja, el vigente; si no, el mismo nombre. */
 export const canonRelation = (name: unknown): string => { const s = structure(); const n = String(name || '').trim(); return s.aliases[n] || n; };
 export const relationNames = (): string[] => Object.keys(structure().relations);

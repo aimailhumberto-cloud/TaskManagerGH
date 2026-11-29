@@ -8,6 +8,7 @@ import path from 'path';
 import { cerebroDir } from './settings';
 import { loadBrainGraph } from '../smjBrainService';
 import { tr } from '../reqLang';
+import { creatableType, creatableNames } from './structure';
 
 const dirOf = (vault: string) => path.join(cerebroDir(vault), 'expedientes');
 const safe = (id: string) => id.replace(/[^a-z0-9-]/gi, '');
@@ -86,15 +87,18 @@ function liveFields(types: string[]): string[] {
     return [...count].filter(([, c]) => c / nodes.length >= 0.3 || nodes.length < 4).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k]) => k);
   } catch { return []; }
 }
-/** Todas las plantillas que hay hoy: las de acción, las amables y una por cada tipo de ficha que exista en el Cerebro. */
-export function templateList(): { name: string; label: string; kind: 'accion' | 'ficha' }[] {
-  const out: { name: string; label: string; kind: 'accion' | 'ficha' }[] = [];
-  for (const [k, v] of Object.entries(FRIENDLY)) out.push({ name: k, label: tr(v.es, v.en), kind: 'ficha' });
-  for (const [k, v] of Object.entries(ACTION)) out.push({ name: k, label: tr(v.es, v.en), kind: 'accion' });
+/** Todas las plantillas que hay hoy: las de acción, las amables y una por cada tipo de ficha que exista en el Cerebro.
+ *  «crear»: si su tipo se puede crear. Un tipo que existe en el Cerebro pero no se crea (p. ej. group, de los datos viejos)
+ *  tiene plantilla solo para actualizar las fichas que ya hay: así la guía no ofrece algo que después se rechaza. */
+export function templateList(): { name: string; label: string; kind: 'accion' | 'ficha'; crear: boolean }[] {
+  const out: { name: string; label: string; kind: 'accion' | 'ficha'; crear: boolean }[] = [];
+  const onlyUpdate = (label: string) => `${label} ${tr('(solo para actualizar: no se puede crear)', '(update only: cannot be created)')}`;
+  for (const [k, v] of Object.entries(FRIENDLY)) { const crear = v.types.some(t => !!creatableType(t)); out.push({ name: k, label: crear ? tr(v.es, v.en) : onlyUpdate(tr(v.es, v.en)), kind: 'ficha', crear }); }
+  for (const [k, v] of Object.entries(ACTION)) out.push({ name: k, label: tr(v.es, v.en), kind: 'accion', crear: true });
   try {
     const covered = new Set(Object.values(FRIENDLY).flatMap(f => f.types)); const g: any = loadBrainGraph();
     const types = new Set<string>((g.allNodes || g.nodes || []).map((n: any) => String(n.type || '')).filter(Boolean));
-    for (const t of [...types].sort()) if (!covered.has(t) && !/^(working_memory|consolidation_session)$/.test(t)) out.push({ name: t, label: t.replace(/_/g, ' '), kind: 'ficha' });
+    for (const t of [...types].sort()) if (!covered.has(t) && !/^(working_memory|consolidation_session)$/.test(t)) { const crear = !!creatableType(t); out.push({ name: t, label: crear ? t.replace(/_/g, ' ') : onlyUpdate(t.replace(/_/g, ' ')), kind: 'ficha', crear }); }
   } catch {}
   return out;
 }
@@ -112,7 +116,10 @@ export function templateMd(name: string, opts: { pedido?: string; quien?: string
   if (a) fields = a.fields.map(([es, en]) => tr(es, en));
   else { const live = liveFields(f ? f.types : [name]); fields = [...new Set([...(DEFAULT_FIELDS[name] || []), ...live])].slice(0, 16); if (!fields.length) fields = [tr('nombre', 'name'), tr('descripción', 'description')]; }
   const head = HEADER(); if (opts.quien) head[1] += ` ${opts.quien}`;
-  return [tr(`# Expediente — ${label}`, `# Case file — ${label}`), '', opts.pedido ? tr(`**Pedido:** ${opts.pedido.slice(0, 500)}`, `**Request:** ${opts.pedido.slice(0, 500)}`) : '', '',
+  // Un tipo que no se puede crear: la plantilla sirve para actualizar una ficha que ya existe, y lo dice.
+  const updateOnly = !a && !(f ? f.types.some(t => !!creatableType(t)) : !!creatableType(name));
+  const warn = updateOnly ? [tr(`> Este tipo no se puede crear: la plantilla sirve para actualizar una ficha de «${label}» que ya existe. Para una ficha nueva usa uno de estos tipos: ${creatableNames()}.`, `> This type cannot be created: the template is for updating an existing “${label}” note. For a new note use one of these types: ${creatableNames()}.`), ''] : [];
+  return [tr(`# Expediente — ${label}`, `# Case file — ${label}`), '', ...warn, opts.pedido ? tr(`**Pedido:** ${opts.pedido.slice(0, 500)}`, `**Request:** ${opts.pedido.slice(0, 500)}`) : '', '',
     ...head, '', ...(opts.known?.length ? [tr('## Lo que el Cerebro ya entendió', '## What the Brain already understood'), ...opts.known.map(k => `- ${k}`), ''] : []),
     `## ${label}`, ...fields.map(x => `- ${x}:`), '', ...FREE()].join('\n');
 }
