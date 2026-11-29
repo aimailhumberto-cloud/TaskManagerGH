@@ -1,15 +1,25 @@
 // 3D Plus: el cerebro en el espacio profundo. Negro de verdad, estrellas reales en tres capas (las cercanas se mueven
 // más que las lejanas al girar o viajar; las del fondo están «en el infinito»), la franja de la galaxia y dos nebulosas
-// muy tenues al fondo. Todo se dibuja con código: no se descarga ninguna imagen. El cielo es siempre el mismo (semilla
-// fija), como un lugar de verdad. Se arma solo la primera vez que se prende el modo; el 3D normal no paga nada.
+// muy tenues al fondo. El cerebro propio es una nebulosa (nubes de gas de colores con la forma de su membrana y un
+// corazón cálido en el centro) y cada uno de los otros cerebros es una galaxia lejana en espiral que gira despacio.
+// Todo se dibuja con código: no se descarga ninguna imagen. El cielo es siempre el mismo (semilla fija), como un lugar
+// de verdad. Se arma solo la primera vez que se prende el modo; el 3D normal no paga nada.
 // Recibe la librería 3D ya cargada (THREE) para no descargarla dos veces.
 
+export interface Vec3Like { x: number; y: number; z: number }
 export interface Space {
   add: (scene: any) => void;
   /** El fondo y las estrellas lejanas van con la cámara (están tan lejos que no se acercan nunca). */
   follow: (camPos: any) => void;
   /** 0 = apagado, 1 = prendido; en medio, el cruce entre el 3D normal y el espacio. */
   setMix: (m: number) => void;
+  /** El cerebro propio como nebulosa: toma la medida de su membrana; el corazón brilla donde está el centro. */
+  setBrain: (scale: Vec3Like, core?: Vec3Like) => void;
+  /** Otro cerebro como galaxia en espiral alrededor de su centro (i: su lugar, para que cada una se vea distinta). */
+  addGalaxy: (id: string, center: Vec3Like, radius: number, color: number, i: number) => void;
+  moveGalaxy: (id: string, center: Vec3Like) => void;
+  /** Lo que se mueve solo: las nubes giran muy despacio y las galaxias dan vueltas. En segundos. */
+  update: (t: number) => void;
   dispose: () => void;
 }
 
@@ -19,6 +29,23 @@ const COLORS: [number, number, number, number][] = [
   [1.0, 0.95, 0.85, 0.22], [1.0, 0.83, 0.62, 0.15], [1.0, 0.68, 0.48, 0.07],
 ];
 const COLOR_W = COLORS.reduce((s, c) => s + c[3], 0);
+
+// Colores de una nebulosa de verdad (hidrógeno rosado, oxígeno verde azulado, polvo que refleja azul), repartidos por
+// regiones para que las nubes vecinas se parezcan. [posición 0..1, [r, g, b]]
+const NEB: [number, [number, number, number]][] = [
+  [0, [0.22, 0.38, 1.0]], [0.36, [0.5, 0.3, 1.0]], [0.62, [0.12, 0.7, 0.82]], [0.86, [1.0, 0.32, 0.56]], [1, [1.0, 0.4, 0.5]],
+];
+const nebColor = (f: number): [number, number, number] => {
+  const x = Math.max(0, Math.min(1, f));
+  for (let i = 1; i < NEB.length; i++) {
+    const [p1, c1] = NEB[i], [p0, c0] = NEB[i - 1];
+    if (x <= p1) { const t = (x - p0) / Math.max(1e-6, p1 - p0); return [c0[0] + (c1[0] - c0[0]) * t, c0[1] + (c1[1] - c0[1]) * t, c0[2] + (c1[2] - c0[2]) * t]; }
+  }
+  return NEB[NEB.length - 1][1];
+};
+/** Un campo suave en el espacio: decide de qué color es cada región de la nebulosa. */
+const field = (x: number, y: number, z: number) =>
+  0.5 + 0.28 * Math.sin(2.3 * x + 1.4 * Math.sin(1.9 * y + 0.3) + 0.6) + 0.22 * Math.sin(2.9 * z - 1.2 * x + 1.7 * y + 1.9);
 
 const NOISE = /* glsl */`
 float hash(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
@@ -30,14 +57,15 @@ float noise(vec3 x){
 float fbm(vec3 p){ float a = 0.5, s = 0.0; for (int i = 0; i < 5; i++) { s += a * noise(p); p = p * 2.02 + vec3(3.1, 1.7, 5.3); a *= 0.5; } return s; }
 `;
 
-function starMaterial(THREE: any, px: number, near: boolean) {
+/** nearK: 0 = estrellas en el infinito (siempre del mismo tamaño); si no, crecen un poco al acercarse. */
+function starMaterial(THREE: any, px: number, nearK: number) {
   return new THREE.ShaderMaterial({
     uniforms: { uPx: { value: px }, uMix: { value: 0 } },
     vertexShader: /* glsl */`
       attribute float aSize; attribute vec3 aColor; uniform float uPx; uniform float uMix; varying vec3 vC;
       void main(){
         vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv;
-        float a = ${near ? 'clamp(230.0 / max(1.0, -mv.z), 0.7, 1.8)' : '1.0'};
+        float a = ${nearK ? `clamp(${nearK.toFixed(1)} / max(1.0, -mv.z), 0.7, 1.8)` : '1.0'};
         gl_PointSize = aSize * uPx * a; vC = aColor * uMix * min(1.0, a);
       }`,
     // Un punto nítido con un poco de brillo alrededor (no un círculo plano), para que no titile al girar.
@@ -47,6 +75,31 @@ function starMaterial(THREE: any, px: number, near: boolean) {
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   });
 }
+
+/** Nubes: cuadros que siempre miran a la cámara, cada uno con una de las cuatro nubes pintadas. Se apagan cuando la
+ *  cámara está dentro de ellas (si no, una nube taparía toda la pantalla al entrar a una esfera). */
+function puffMaterial(THREE: any, tex: any, bright: number) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uTex: { value: tex }, uMix: { value: 0 }, uTime: { value: 0 }, uSizeK: { value: 1 }, uBright: { value: bright } },
+    vertexShader: /* glsl */`
+      attribute vec3 iPos; attribute vec4 iCol; attribute vec3 iMisc;
+      uniform float uTime; uniform float uMix; uniform float uSizeK; uniform float uBright;
+      varying vec2 vUv; varying vec3 vC;
+      void main(){
+        vec4 mv = modelViewMatrix * vec4(iPos, 1.0);
+        float sz = iMisc.x * uSizeK, a = iMisc.y + uTime * iMisc.z, c = cos(a), s = sin(a);
+        vec2 q = position.xy; mv.xy += vec2(q.x * c - q.y * s, q.x * s + q.y * c) * sz;
+        gl_Position = projectionMatrix * mv;
+        vUv = (uv + vec2(mod(iCol.w, 2.0), floor(iCol.w / 2.0))) * 0.5;
+        vC = iCol.rgb * uBright * uMix * smoothstep(sz * 0.12, sz * 0.85, -mv.z);
+      }`,
+    fragmentShader: /* glsl */`
+      uniform sampler2D uTex; varying vec2 vUv; varying vec3 vC;
+      void main(){ float t = texture2D(uTex, vUv).r; if (t < 0.003) discard; gl_FragColor = vec4(vC * t, 1.0); }`,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+}
+type Puff = { p: [number, number, number]; s: number; c: [number, number, number]; cell: number; spin: number; rot: number };
 
 export function buildSpace(THREE: any, o: { renderer: any; mobile: boolean; pixelRatio: number }): Space {
   let seed = 20261129; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
@@ -58,9 +111,26 @@ export function buildSpace(THREE: any, o: { renderer: any; mobile: boolean; pixe
   const GW = NG.clone().cross(GC).normalize();
   const N1 = new THREE.Vector3(0.62, -0.3, -0.72).normalize(); // nebulosa fría, abajo a la derecha de la vista inicial
   const N2 = new THREE.Vector3(-0.75, 0.3, 0.6).normalize(); // nebulosa rosada, del otro lado
+  const m = o.mobile;
+
+  // Pinta una imagen una sola vez en la tarjeta de video (cielo, nubes, espiral) y la deja lista para usar.
+  const BAKE_VS = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
+  const bakeCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const bake = (w: number, h: number, frag: string, uniforms: Record<string, any> = {}, opt: { half?: boolean; mip?: boolean; wrap?: boolean } = {}) => {
+    const rt = new THREE.WebGLRenderTarget(w, h, {
+      type: opt.half ? THREE.HalfFloatType : THREE.UnsignedByteType, depthBuffer: false, generateMipmaps: !!opt.mip,
+      minFilter: opt.mip ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter, magFilter: THREE.LinearFilter,
+      wrapS: opt.wrap ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping,
+    });
+    const mat = new THREE.ShaderMaterial({ uniforms, vertexShader: BAKE_VS, fragmentShader: frag, depthTest: false, depthWrite: false });
+    const sc = new THREE.Scene(); const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); quad.frustumCulled = false; sc.add(quad);
+    const prev = o.renderer.getRenderTarget(); o.renderer.setRenderTarget(rt); o.renderer.render(sc, bakeCam); o.renderer.setRenderTarget(prev);
+    quad.geometry.dispose(); mat.dispose();
+    return rt;
+  };
 
   // ---- Estrellas ----
-  const layer = (count: number, rMin: number, rMax: number, bandShare: number, near: boolean) => {
+  const layer = (count: number, rMin: number, rMax: number, bandShare: number, nearK: number) => {
     const pos = new Float32Array(count * 3), col = new Float32Array(count * 3), size = new Float32Array(count);
     const d = new THREE.Vector3();
     for (let i = 0; i < count; i++) {
@@ -82,30 +152,25 @@ export function buildSpace(THREE: any, o: { renderer: any; mobile: boolean; pixe
       const sat = f < 2 ? 0.5 : 1; // en las tenues el ojo casi no distingue el color
       col[i * 3] = (1 + (c[0] - 1) * sat) * inten; col[i * 3 + 1] = (1 + (c[1] - 1) * sat) * inten; col[i * 3 + 2] = (1 + (c[2] - 1) * sat) * inten;
     }
+    return points(pos, col, size, rMax + 1, nearK);
+  };
+  const points = (pos: Float32Array, col: Float32Array, size: Float32Array, rad: number, nearK: number) => {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
     geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
-    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), rMax + 1);
-    const pts = new THREE.Points(geo, starMaterial(THREE, o.pixelRatio, near));
+    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), rad);
+    const pts = new THREE.Points(geo, starMaterial(THREE, o.pixelRatio, nearK));
     pts.renderOrder = -9; pts.frustumCulled = false;
     return pts;
   };
-  const m = o.mobile;
-  const far = layer(m ? 3200 : 9000, 900, 900, 0.42, false); // en el infinito: van con la cámara
-  const mid = layer(m ? 900 : 2200, 260, 700, 0.3, true);
-  const close = layer(m ? 300 : 700, 120, 260, 0.1, true);
+  const far = layer(m ? 3200 : 9000, 900, 900, 0.42, 0); // en el infinito: van con la cámara
+  const mid = layer(m ? 900 : 2200, 260, 700, 0.3, 230);
+  const close = layer(m ? 300 : 700, 120, 260, 0.1, 230);
 
   // ---- Fondo: galaxia y nebulosas, pintadas una sola vez en una imagen que envuelve todo ----
-  const TW = m ? 1024 : 2048, TH = TW / 2;
-  const rt = new THREE.WebGLRenderTarget(TW, TH, {
-    type: THREE.HalfFloatType, depthBuffer: false, generateMipmaps: false,
-    minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.ClampToEdgeWrapping,
-  });
-  const bakeMat = new THREE.ShaderMaterial({
-    uniforms: { uNG: { value: NG }, uGC: { value: GC }, uN1: { value: N1 }, uN2: { value: N2 } },
-    vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
-    fragmentShader: /* glsl */`
+  const TW = m ? 1024 : 2048;
+  const rt = bake(TW, TW / 2, /* glsl */`
       precision highp float; varying vec2 vUv; uniform vec3 uNG; uniform vec3 uGC; uniform vec3 uN1; uniform vec3 uN2;
       ${NOISE}
       void main(){
@@ -123,15 +188,7 @@ export function buildSpace(THREE: any, o: { renderer: any; mobile: boolean; pixe
         float n2 = smoothstep(0.7, 0.99, dot(d, uN2)) * smoothstep(0.42, 0.8, fbm(d * 3.8 + 7.0));
         col += vec3(0.18, 0.48, 0.62) * n1 * 0.55 + vec3(0.62, 0.2, 0.38) * n2 * 0.4;
         gl_FragColor = vec4(col, 1.0);
-      }`,
-    depthTest: false, depthWrite: false,
-  });
-  {
-    const bakeScene = new THREE.Scene(); const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), bakeMat); quad.frustumCulled = false; bakeScene.add(quad);
-    const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    const prev = o.renderer.getRenderTarget(); o.renderer.setRenderTarget(rt); o.renderer.render(bakeScene, cam); o.renderer.setRenderTarget(prev);
-    quad.geometry.dispose(); bakeMat.dispose();
-  }
+      }`, { uNG: { value: NG }, uGC: { value: GC }, uN1: { value: N1 }, uN2: { value: N2 } }, { half: true, wrap: true });
   const skyMat = new THREE.ShaderMaterial({
     uniforms: { uSky: { value: rt.texture }, uMix: { value: 0 }, uBright: { value: 0.024 } },
     vertexShader: 'varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
@@ -149,18 +206,178 @@ export function buildSpace(THREE: any, o: { renderer: any; mobile: boolean; pixe
   const sky = new THREE.Mesh(new THREE.SphereGeometry(950, 48, 24), skyMat);
   sky.renderOrder = -10; sky.frustumCulled = false;
 
+  // ---- Cuatro nubes distintas (una por esquina de la imagen), con hilos y huecos como el gas de verdad ----
+  const clouds = bake(512, 512, /* glsl */`
+      precision highp float; varying vec2 vUv;
+      ${NOISE}
+      void main(){
+        vec2 cell = floor(vUv * 2.0), p = fract(vUv * 2.0) * 2.0 - 1.0;
+        float r = length(p); vec3 q = vec3(p * 1.5, (cell.x + cell.y * 2.0) * 7.31);
+        vec3 w = vec3(fbm(q + vec3(1.7, 9.2, 0.0)), fbm(q + vec3(8.3, 2.8, 0.0)), fbm(q + vec3(4.1, 6.6, 2.0)));
+        float n = fbm(q + 1.6 * w);
+        float rid = 1.0 - abs(2.0 * fbm(q * 1.9 + w * 1.3 + 3.0) - 1.0); rid = rid * rid * rid;
+        float edge = 1.0 - smoothstep(0.25 + 0.4 * n, 0.98, r);
+        float d = edge * edge * (0.06 + 1.25 * n * n + 1.0 * rid * n);
+        d *= 0.55 + 0.9 * smoothstep(0.3, 0.7, fbm(q * 3.1 + 11.0)); // huecos oscuros entre los hilos
+        gl_FragColor = vec4(vec3(clamp(d, 0.0, 1.0)), 1.0);
+      }`, {}, { mip: true });
+  // ---- La espiral de una galaxia vista de frente: brazos, polvo en los brazos, disco y bulbo. R = brillo, G = cuánto es brazo ----
+  const spiral = bake(512, 512, /* glsl */`
+      precision highp float; varying vec2 vUv;
+      ${NOISE}
+      void main(){
+        vec2 p = vUv * 2.0 - 1.0; float r = length(p), th = atan(p.y, p.x);
+        float ph = th - log(max(r, 0.015) / 0.1) / 0.32;
+        float n = fbm(vec3(p * 4.0, 1.3)), n2 = fbm(vec3(p * 11.0, 6.1));
+        float arm = pow(0.5 + 0.5 * cos(2.0 * ph + 1.2 * (n - 0.5)), 2.5) * smoothstep(0.05, 0.22, r);
+        float lane = smoothstep(0.5, 0.72, n2) * arm;
+        float armL = arm * (0.45 + 0.9 * n) * exp(-r / 0.5);
+        float v = (0.26 * exp(-r / 0.3) + armL) * (1.0 - 0.55 * lane) + 0.9 * exp(-r * r / 0.01);
+        v *= 1.0 - smoothstep(0.75, 1.0, r);
+        gl_FragColor = vec4(clamp(v * 0.8, 0.0, 1.0), clamp(armL / max(0.001, v), 0.0, 1.0), 0.0, 1.0);
+      }`, {}, { mip: true });
+  // Un resplandor redondo y parejo (para el bulbo de cada galaxia).
+  const glowTex = (() => {
+    const cv = document.createElement('canvas'); cv.width = cv.height = 128; const g = cv.getContext('2d')!;
+    const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.25, 'rgba(255,255,255,0.4)'); gr.addColorStop(0.6, 'rgba(255,255,255,0.08)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 128, 128); const t = new THREE.CanvasTexture(cv); return t;
+  })();
+
+  const plane = new THREE.PlaneGeometry(1, 1);
+  const puffMesh = (list: Puff[], bright: number) => {
+    const g = new THREE.InstancedBufferGeometry();
+    g.index = plane.index; g.setAttribute('position', plane.getAttribute('position')); g.setAttribute('uv', plane.getAttribute('uv'));
+    const n = list.length, P = new Float32Array(n * 3), Cc = new Float32Array(n * 4), M = new Float32Array(n * 3);
+    list.forEach((q, i) => {
+      P.set(q.p, i * 3); Cc.set([q.c[0], q.c[1], q.c[2], q.cell], i * 4); M.set([q.s, q.rot, q.spin], i * 3);
+    });
+    g.setAttribute('iPos', new THREE.InstancedBufferAttribute(P, 3));
+    g.setAttribute('iCol', new THREE.InstancedBufferAttribute(Cc, 4));
+    g.setAttribute('iMisc', new THREE.InstancedBufferAttribute(M, 3));
+    g.instanceCount = n;
+    const mesh = new THREE.Mesh(g, puffMaterial(THREE, clouds.texture, bright));
+    mesh.frustumCulled = false; mesh.renderOrder = -8;
+    return mesh;
+  };
+  const puff = (p: [number, number, number], s: number, c: [number, number, number]): Puff =>
+    ({ p, s, c, cell: Math.floor(rnd() * 4), rot: rnd() * Math.PI * 2, spin: (rnd() - 0.5) * 0.03 });
+
+  let scene: any = null, mix = 0;
+  const extras: any[] = []; // lo que se agrega después (nebulosa y galaxias): se prende y se apaga con todo lo demás
+  const track = (obj: any) => { extras.push(obj); obj.visible = mix > 0.001; scene?.add(obj); return obj; };
+
+  // ---- El cerebro propio como nebulosa ----
+  let body: any = null, heart: any = null;
+  const setBrain = (scale: Vec3Like, core?: Vec3Like) => {
+    if (!body) {
+      // Las nubes van en medidas de la membrana (de -1 a 1) y se estiran con ella cuando el cerebro crece.
+      const list: Puff[] = [], N = m ? 140 : 280, d = new THREE.Vector3();
+      for (let i = 0; i < N; i++) {
+        const shell = rnd() < 0.62; // más gas en la orilla: el contorno del cerebro se lee solo
+        const z = rnd() * 2 - 1, th = rnd() * Math.PI * 2, q = Math.sqrt(1 - z * z); d.set(q * Math.cos(th), z, q * Math.sin(th));
+        const r = shell ? 0.8 + 0.24 * rnd() : Math.cbrt(rnd()) * 0.78;
+        let x = d.x * r; const y = d.y * r, zz = d.z * r;
+        // Cisura: arriba las nubes se apartan de la línea del medio (dos hemisferios); abajo se juntan.
+        if (Math.abs(x) < 0.12 && y > -0.25) x = (x >= 0 ? 1 : -1) * (0.12 + Math.abs(x) * 0.6);
+        const c = nebColor(field(x, y, zz) + (rnd() - 0.5) * 0.16), k = (shell ? 1 : 0.7) * (0.7 + 0.6 * rnd());
+        list.push(puff([x, y, zz], shell ? 0.3 + 0.3 * rnd() : 0.45 + 0.35 * rnd(), [c[0] * k, c[1] * k, c[2] * k]));
+      }
+      body = track(puffMesh(list, 0.05));
+      // El corazón: gas cálido y claro alrededor del centro, como el cúmulo de estrellas que enciende una nebulosa.
+      const hl: Puff[] = [];
+      for (let i = 0; i < (m ? 10 : 18); i++) {
+        const warm = rnd() < 0.7;
+        hl.push(puff([gauss() * 1.1, gauss() * 0.9, gauss() * 1.1], 2.2 + 2.2 * rnd(), warm ? [1.0, 0.82, 0.6] : [0.8, 0.88, 1.0]));
+      }
+      heart = track(puffMesh(hl, 0.11));
+    }
+    body.scale.set(scale.x, scale.y, scale.z);
+    body.material.uniforms.uSizeK.value = (scale.x + scale.y + scale.z) / 3;
+    if (core) heart.position.set(core.x, core.y, core.z);
+  };
+
+  // ---- Los otros cerebros como galaxias en espiral ----
+  type G = { tilt: any; spin: any; dir: number; mats: any[]; bulge: any };
+  const galaxies = new Map<string, G>();
+  const diskMat = (arm: any, bright: number) => new THREE.ShaderMaterial({
+    uniforms: { uTex: { value: spiral.texture }, uArm: { value: arm }, uCore: { value: new THREE.Color(1.0, 0.84, 0.62) }, uMix: { value: 0 }, uBright: { value: bright } },
+    vertexShader: 'varying vec2 vUv; varying vec3 vN; varying vec3 vV; void main(){ vUv = uv; vN = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position, 1.0); vV = -mv.xyz; gl_Position = projectionMatrix * mv; }',
+    // Vista de canto se vuelve una línea: ahí se apaga (las estrellas del disco ya dan el grosor).
+    fragmentShader: /* glsl */`
+      uniform sampler2D uTex; uniform vec3 uArm; uniform vec3 uCore; uniform float uMix; uniform float uBright; varying vec2 vUv; varying vec3 vN; varying vec3 vV;
+      void main(){ vec2 t = texture2D(uTex, vUv).rg; float face = abs(dot(normalize(vN), normalize(vV)));
+        gl_FragColor = vec4(mix(uCore, uArm, t.g) * t.r * uBright * uMix * smoothstep(0.05, 0.4, face), 1.0); }`,
+    side: THREE.DoubleSide, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  const addGalaxy = (id: string, center: Vec3Like, radius: number, color: number, i: number) => {
+    if (galaxies.has(id)) return;
+    // Cada galaxia con su propia semilla: la misma persona se ve siempre con la misma galaxia.
+    let s2 = 7919 * (i + 3); const r2 = () => { s2 = (s2 * 48271) % 2147483647; return s2 / 2147483647; };
+    const g2 = () => Math.sqrt(-2 * Math.log(Math.max(1e-9, r2()))) * Math.cos(2 * Math.PI * r2());
+    const tint = new THREE.Color(color), armC = tint.clone().lerp(new THREE.Color(0.7, 0.82, 1.0), 0.45);
+    const tilt = new THREE.Group(); tilt.position.set(center.x, center.y, center.z);
+    tilt.rotation.set(0.95 + 0.3 * (i % 3), 0.6 * i, 0.35 - 0.2 * (i % 2));
+    const spin = new THREE.Group(); tilt.add(spin);
+    const disk = new THREE.Mesh(new THREE.PlaneGeometry(radius * 2, radius * 2).rotateX(-Math.PI / 2), diskMat(armC, 0.5));
+    disk.renderOrder = -7; disk.frustumCulled = false; spin.add(disk);
+    // Estrellas sobre los mismos brazos que la espiral pintada (y un bulbo cálido y un disco tenue).
+    const N = m ? 1300 : 3400, pos = new Float32Array(N * 3), col = new Float32Array(N * 3), size = new Float32Array(N);
+    const young = tint.clone().lerp(new THREE.Color(0.75, 0.85, 1.0), 0.55);
+    for (let k = 0; k < N; k++) {
+      const u = r2(); let x: number, y: number, z: number, c: [number, number, number], it: number, sz: number;
+      if (u < 0.2) {
+        const rr = Math.abs(g2()) * 0.1, zz = r2() * 2 - 1, th = r2() * Math.PI * 2, q = Math.sqrt(1 - zz * zz);
+        x = q * Math.cos(th) * rr; y = zz * rr * 0.65; z = q * Math.sin(th) * rr; c = [1.0, 0.86, 0.66]; it = 0.25 + 0.35 * r2(); sz = 1.3 + 0.8 * r2();
+      } else if (u < 0.85) {
+        const rn = Math.min(0.97, 0.05 + -Math.log(1 - r2() * 0.96) * 0.24), th = (r2() < 0.5 ? 0 : Math.PI) + Math.log(rn / 0.1) / 0.32 + g2() * 0.2;
+        x = rn * Math.cos(th); z = -rn * Math.sin(th); y = g2() * 0.015;
+        const yg = r2() < 0.18; c = yg ? [young.r, young.g, young.b] : [0.9, 0.92, 1.0]; it = yg ? 0.4 + 0.5 * r2() : 0.12 + 0.3 * r2(); sz = yg ? 1.8 + 1.2 * r2() : 1.0 + 0.9 * r2();
+      } else {
+        const rn = Math.sqrt(r2()) * 0.95, th = r2() * Math.PI * 2;
+        x = rn * Math.cos(th); z = rn * Math.sin(th); y = g2() * 0.02; c = [1.0, 0.92, 0.8]; it = 0.08 + 0.15 * r2(); sz = 1.0 + 0.6 * r2();
+      }
+      pos.set([x * radius, y * radius, z * radius], k * 3); col.set([c[0] * it, c[1] * it, c[2] * it], k * 3); size[k] = sz;
+    }
+    const stars = points(pos, col, size, radius * 1.1, 40); stars.renderOrder = -7; spin.add(stars);
+    // Nudos de gas rosado (donde nacen estrellas) y cúmulos azules a lo largo de los brazos.
+    const kl: Puff[] = [];
+    for (let k = 0; k < (m ? 14 : 28); k++) {
+      const rn = 0.2 + 0.7 * r2(), th = (r2() < 0.5 ? 0 : Math.PI) + Math.log(rn / 0.1) / 0.32 + g2() * 0.12;
+      kl.push(puff([rn * Math.cos(th) * radius, g2() * 0.01 * radius, -rn * Math.sin(th) * radius], radius * (0.06 + 0.06 * r2()), r2() < 0.6 ? [1.0, 0.35, 0.6] : [0.55, 0.7, 1.0]));
+    }
+    const knots = puffMesh(kl, 0.32); knots.renderOrder = -7; spin.add(knots);
+    const bulge = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: new THREE.Color(1.0, 0.86, 0.66), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+    bulge.scale.setScalar(radius * 0.6); bulge.renderOrder = -7; tilt.add(bulge);
+    galaxies.set(id, { tilt, spin, dir: i % 2 ? -1 : 1, mats: [disk.material, stars.material, knots.material], bulge });
+    track(tilt); applyMix();
+  };
+
   const all = [sky, far, mid, close];
+  const applyMix = () => {
+    skyMat.uniforms.uMix.value = mix;
+    for (const p of [far, mid, close]) p.material.uniforms.uMix.value = mix;
+    for (const b of [body, heart]) if (b) b.material.uniforms.uMix.value = mix;
+    for (const g of galaxies.values()) { for (const mt of g.mats) mt.uniforms.uMix.value = mix; g.bulge.material.opacity = 0.55 * mix; }
+    const on = mix > 0.001; for (const x of all) x.visible = on; for (const x of extras) x.visible = on;
+  };
   return {
-    add: (scene: any) => { for (const x of all) scene.add(x); },
+    add: (s: any) => { scene = s; for (const x of all) s.add(x); for (const x of extras) s.add(x); },
     follow: (camPos: any) => { sky.position.copy(camPos); far.position.copy(camPos); },
-    setMix: (v: number) => {
-      skyMat.uniforms.uMix.value = v;
-      for (const p of [far, mid, close]) p.material.uniforms.uMix.value = v;
-      const on = v > 0.001; for (const x of all) x.visible = on;
+    setMix: (v: number) => { mix = v; applyMix(); },
+    setBrain,
+    addGalaxy,
+    moveGalaxy: (id: string, c: Vec3Like) => { galaxies.get(id)?.tilt.position.set(c.x, c.y, c.z); },
+    update: (t: number) => {
+      for (const b of [body, heart]) if (b) b.material.uniforms.uTime.value = t;
+      for (const g of galaxies.values()) { g.spin.rotation.y = t * 0.022 * g.dir; g.mats[2].uniforms.uTime.value = t; }
     },
     dispose: () => {
-      for (const x of all) { x.parent?.remove(x); x.geometry.dispose(); x.material.dispose(); }
-      rt.dispose();
+      for (const x of [...all, ...extras]) {
+        x.parent?.remove(x);
+        x.traverse((c: any) => { if (c.geometry && c.geometry !== plane) c.geometry.dispose(); c.material?.dispose?.(); });
+      }
+      plane.dispose(); rt.dispose(); clouds.dispose(); spiral.dispose(); glowTex.dispose();
     },
   };
 }

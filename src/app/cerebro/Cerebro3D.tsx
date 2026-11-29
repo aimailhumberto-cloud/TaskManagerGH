@@ -283,6 +283,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           shell.scale.set(box.x * 1.14, box.y * 1.14, bzz);
           fissure.geometry.dispose(); fissure.geometry = new THREE.BufferGeometry().setFromPoints(fissurePts(bzz));
           dust.scale.set(box.x / box0.x, box.y / box0.y, Math.max(box.z, box.x * 0.7) / Math.max(box0.z, box0.x * 0.7));
+          space?.setBrain(shell.scale, coreV?.pos); // en 3D Plus la nebulosa crece con la membrana
           if (typeof relocateRef === 'function') relocateRef();
         };
         let relocateRef: (() => void) | null = null;
@@ -477,16 +478,29 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         const C = (h: number) => new THREE.Color(h);
         const TH = { bg: [C(0x040a1c), C(0x000000)], amb: [C(0x9fbfff), C(0x8796b8)], mem: [C(0x3fa9ff), C(0x6d7fd6)], dust: [C(0x8fd8ff), C(0xdfe8ff)], fis: [C(0x5fb8ff), C(0x7f8fe0)] };
         const tmpC = new THREE.Color();
-        let space: Space | null = null, plusMix = 0, plusTarget = 0, haloK = 1;
-        const ensureSpace = () => { if (!space) { space = buildSpace(THREE, { renderer, mobile: W() < 768, pixelRatio: renderer.getPixelRatio() }); space.add(scene); space.setMix(plusMix); } };
+        // Los otros cerebros (se llenan más abajo, al cargar): en 3D Plus cada uno es una galaxia y su membrana se apaga.
+        type OB = { id: string; i: number; c: any; rB: number; shell: any; color: number };
+        const obs: OB[] = [];
+        const coreV = core ? n3.get(core.id) : undefined;
+        let space: Space | null = null, plusMix = 0, plusTarget = 0, haloK = 1, themeM = 0;
+        const galaxyR = (o: OB) => o.rB * 1.75;
+        const ensureSpace = () => {
+          if (space) return;
+          space = buildSpace(THREE, { renderer, mobile: W() < 768, pixelRatio: renderer.getPixelRatio() }); space.add(scene);
+          space.setBrain(shell.scale, coreV?.pos);
+          for (const o of obs) space.addGalaxy(o.id, o.c, galaxyR(o), o.color, o.i);
+          space.setMix(plusMix);
+        };
         const applyTheme = (m: number) => {
           tmpC.copy(TH.bg[0]).lerp(TH.bg[1], m); renderer.setClearColor(tmpC, 1); scene.fog.color.copy(tmpC); // lo lejano se apaga hacia el negro
           amb.color.copy(TH.amb[0]).lerp(TH.amb[1], m); amb.intensity = 0.7 - 0.48 * m;
           key.intensity = 90 - 60 * m; rim.intensity = 55 - 40 * m; sun.intensity = 2.6 * m;
-          membraneMat.uniforms.color.value.copy(TH.mem[0]).lerp(TH.mem[1], m); membraneMat.uniforms.strength.value = 0.26 - 0.13 * m;
+          // La membrana casi desaparece: el contorno lo dibuja la nebulosa.
+          membraneMat.uniforms.color.value.copy(TH.mem[0]).lerp(TH.mem[1], m); membraneMat.uniforms.strength.value = 0.26 - 0.19 * m;
+          for (const o of obs) o.shell.material.uniforms.strength.value = 0.3 * (1 - 0.85 * m);
           dust.material.color.copy(TH.dust[0]).lerp(TH.dust[1], m); dust.material.opacity = 0.55 - 0.3 * m;
-          fissure.material.color.copy(TH.fis[0]).lerp(TH.fis[1], m); fissure.material.opacity = 0.22 - 0.1 * m;
-          faceU.uPlus.value = m; haloK = 1 - 0.45 * m;
+          fissure.material.color.copy(TH.fis[0]).lerp(TH.fis[1], m); fissure.material.opacity = 0.22 - 0.15 * m;
+          faceU.uPlus.value = m; haloK = 1 - 0.45 * m; themeM = m;
           bloom.threshold = 0.78 + 0.08 * m; bloom.strength = 0.45 + 0.12 * m;
           space?.setMix(m);
         };
@@ -667,8 +681,6 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           Object.assign(div.style, { color: '#f5f3ff', font: '700 12px Poppins, system-ui, sans-serif', padding: '3px 10px', borderRadius: '999px', background: 'rgba(4,10,28,0.8)', border: `1px solid ${color}`, whiteSpace: 'nowrap' });
           v.labelDy = v.rad * 1.6 + 0.6; const lab = new CSS2DObject(div); lab.position.copy(v.pos).add(new THREE.Vector3(0, v.labelDy, 0)); scene.add(lab); v.label = lab;
         };
-        type OB = { id: string; i: number; c: any; rB: number; shell: any };
-        const obs: OB[] = [];
         const centerFor = (i: number, nB: number, rB: number) => {
           const ang = (i / nB) * Math.PI * 2, dist = box.x * 1.14 + rB * 1.25 + 4;
           return new THREE.Vector3(Math.cos(ang) * dist, (i % 2 ? -1 : 1) * box.y * 0.22, Math.sin(ang) * dist * 0.8);
@@ -678,7 +690,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         const relocateBrains = () => {
           for (const o of obs) {
             const c2 = centerFor(o.i, obs.length, o.rB), d = c2.clone().sub(o.c); if (d.length() < 0.3) continue;
-            o.c.copy(c2); o.shell.position.copy(c2);
+            o.c.copy(c2); o.shell.position.copy(c2); space?.moveGalaxy(o.id, c2);
             const keys = new Set<string>();
             for (const [k, v] of n3) if (v.brain === o.id) { v.pos.add(d); placeAt(v); keys.add(k); }
             const redo = edges.filter(e => keys.has(e.a) || keys.has(e.b)).map(e => ({ a: e.a, b: e.b, bridge: !!e.bridge, trunk: trunks.includes(e) }));
@@ -701,9 +713,10 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
             const count = b.nodes.length, rB = 3.6 + Math.sqrt(count) * 0.62, color = BRAIN_COLORS[i % BRAIN_COLORS.length];
             // Uno solo va a la derecha; varios se reparten alrededor (el giro los va mostrando).
             const c = centerFor(i, brains.length, rB);
-            const mm = membraneMat.clone(); mm.uniforms.color.value = new THREE.Color(color); mm.uniforms.strength.value = 0.3;
+            const mm = membraneMat.clone(); mm.uniforms.color.value = new THREE.Color(color); mm.uniforms.strength.value = 0.3 * (1 - 0.85 * themeM);
             const sh = new THREE.Mesh(memGeo, mm); sh.scale.set(rB * 1.2, rB, rB * 1.05); sh.position.copy(c); scene.add(sh);
-            obs.push({ id: b.brainId, i, c: c.clone(), rB, shell: sh });
+            const ob: OB = { id: b.brainId, i, c: c.clone(), rB, shell: sh, color }; obs.push(ob);
+            space?.addGalaxy(ob.id, ob.c, galaxyR(ob), color, i);
             const key = (id: string) => `${b.brainId}::${id}`;
             const deg2 = new Map<string, number>();
             for (const l of b.links) { deg2.set(l.source, (deg2.get(l.source) || 0) + 1); deg2.set(l.target, (deg2.get(l.target) || 0) + 1); }
@@ -813,7 +826,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
             applyTheme(plusMix * plusMix * (3 - 2 * plusMix));
           }
           controls.update();
-          if (space && plusMix > 0) space.follow(camera.position);
+          if (space && plusMix > 0) { space.follow(camera.position); space.update(reduce ? 0 : now / 1000); }
           composer.render(); labels.render(scene, camera);
           raf = requestAnimationFrame(tick);
         };
