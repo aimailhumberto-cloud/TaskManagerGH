@@ -150,6 +150,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         const { RenderPass } = await import('three/examples/jsm/postprocessing/RenderPass.js');
         const { UnrealBloomPass } = await import('three/examples/jsm/postprocessing/UnrealBloomPass.js');
         const { OutputPass } = await import('three/examples/jsm/postprocessing/OutputPass.js');
+        const { ShaderPass } = await import('three/examples/jsm/postprocessing/ShaderPass.js');
         const { CSS2DRenderer, CSS2DObject } = await import('three/examples/jsm/renderers/CSS2DRenderer.js');
         if (disposed || !hostRef.current) return;
         const host = hostRef.current;
@@ -179,7 +180,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         const shadeFace = (sh: any) => {
           sh.uniforms.uSun = faceU.uSun; sh.uniforms.uPlus = faceU.uPlus;
           sh.fragmentShader = 'uniform vec3 uSun; uniform float uPlus;\n' + sh.fragmentShader.replace('#include <opaque_fragment>',
-            'if (uPlus > 0.001) { vec2 sp = (vMapUv - 0.5) * 2.12; float rr = min(1.0, dot(sp, sp)); vec3 nn = vec3(sp, sqrt(1.0 - rr));\n' +
+            'if (uPlus > 0.001) { vec2 sp = (vMapUv - 0.5) * 2.12; float rr = min(1.0, dot(sp, sp)); vec3 nn = vec3(sp, sqrt(max(0.0, 1.0 - rr)));\n' +
             '  float lit = smoothstep(-0.3, 0.62, dot(nn, uSun)); outgoingLight *= mix(1.0, 0.24 + 0.9 * lit, uPlus); }\n#include <opaque_fragment>');
         };
 
@@ -220,7 +221,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           // Borde de vidrio: la orilla de la esfera brilla y se ve más sólida que el centro (efecto Fresnel).
           mat.onBeforeCompile = (sh: any) => {
             sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>',
-              'float fr = pow(1.0 - abs(dot(normalize(vViewPosition), normal)), 2.6);\n' +
+              'float vl = length(vViewPosition); float fr = vl > 1e-5 ? pow(clamp(1.0 - abs(dot(vViewPosition / vl, normal)), 0.0, 1.0), 2.6) : 0.0;\n' +
               'outgoingLight += mix(diffuse, vec3(1.0), 0.2) * fr * 0.8;\n' +
               'diffuseColor.a = max(diffuseColor.a, fr * 0.65);\n#include <opaque_fragment>');
           };
@@ -267,7 +268,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         const membraneMat = new THREE.ShaderMaterial({
           uniforms: { color: { value: new THREE.Color(0x3fa9ff) }, strength: { value: 0.26 } },
           vertexShader: 'varying vec3 vN; varying vec3 vV; void main(){ vN = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position, 1.0); vV = -mv.xyz; gl_Position = projectionMatrix * mv; }',
-          fragmentShader: 'uniform vec3 color; uniform float strength; varying vec3 vN; varying vec3 vV; void main(){ float f = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.4); gl_FragColor = vec4(color * f * strength, f * strength); }',
+          fragmentShader: 'uniform vec3 color; uniform float strength; varying vec3 vN; varying vec3 vV; void main(){ float ln = length(vN), lv = length(vV); float f = ln > 1e-6 && lv > 1e-6 ? pow(clamp(1.0 - abs(dot(vN / ln, vV / lv)), 0.0, 1.0), 2.4) : 0.0; gl_FragColor = vec4(color * f * strength, f * strength); }',
           side: THREE.DoubleSide, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
         });
         // Una sola membrana acostada y, encima, la cisura entre los dos hemisferios: un arco tenue que va por el medio.
@@ -623,6 +624,12 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
 
         // ---- Resplandor, controles y selección ----
         const composer = new EffectComposer(renderer); composer.addPass(new RenderPass(scene, camera));
+        const clean = new ShaderPass({
+          uniforms: { tDiffuse: { value: null } },
+          vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+          fragmentShader: 'uniform sampler2D tDiffuse; varying vec2 vUv; void main(){ vec3 c = texture2D(tDiffuse, vUv).rgb; if (!(abs(c.r) + abs(c.g) + abs(c.b) < 1.0e4)) c = vec3(0.0); gl_FragColor = vec4(max(c, vec3(0.0)), 1.0); }',
+        });
+        composer.addPass(clean);
         const bloom = new UnrealBloomPass(new THREE.Vector2(W(), H()), 0.45, 0.4, 0.78); composer.addPass(bloom); composer.addPass(new OutputPass());
 
         // ---- 3D Plus: el espacio profundo. Cruza suave entre los dos (fondo, luces, membrana, polvo y caras) ----
@@ -809,6 +816,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         let lastSize = `${W()}x${H()}`;
         const onResize = () => {
           renderer.setSize(W(), H()); labels.setSize(W(), H()); composer.setSize(W(), H()); bloom.setSize(W(), H()); camera.aspect = W() / H(); camera.updateProjectionMatrix();
+          try { composer.render(); } catch { /* si aún no está lista, el siguiente cuadro pinta */ }
           const s = `${W()}x${H()}`; if (s !== lastSize) { lastSize = s; refit(500); }
         };
         const ro = new ResizeObserver(onResize); ro.observe(host);

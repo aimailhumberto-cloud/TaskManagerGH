@@ -207,7 +207,7 @@ export function buildSpace(THREE: any, o: { renderer: any; mobile: boolean; pixe
       float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
       void main(){
         vec3 d = normalize(vDir);
-        vec2 uv = vec2(atan(d.z, d.x) / 6.2831853 + 0.5, asin(clamp(d.y, -1.0, 1.0)) / 3.1415927 + 0.5);
+        vec2 uv = vec2(atan(d.z, d.x + 1e-7) / 6.2831853 + 0.5, asin(clamp(d.y, -1.0, 1.0)) / 3.1415927 + 0.5);
         vec3 c = texture2D(uSky, uv).rgb * uBright + (h(gl_FragCoord.xy) - 0.5) * 0.0011; // un grano finísimo para que el degradado no se vea en escalones
         gl_FragColor = vec4(max(c, 0.0) * uMix, 1.0);
       }`,
@@ -326,7 +326,7 @@ export function buildSpace(THREE: any, o: { renderer: any; mobile: boolean; pixe
     // libre (en la galaxia propia, ahí va la nebulosa con forma de cerebro).
     fragmentShader: /* glsl */`
       uniform sampler2D uTex; uniform vec3 uArm; uniform vec3 uCore; uniform float uMix; uniform float uBright; uniform float uHole; varying vec2 vUv; varying vec3 vN; varying vec3 vV;
-      void main(){ vec2 t = texture2D(uTex, vUv).rg; float face = abs(dot(normalize(vN), normalize(vV)));
+      void main(){ vec2 t = texture2D(uTex, vUv).rg; float lv = max(length(vV), 1e-6), face = abs(dot(normalize(vN), vV / lv));
         float hole = smoothstep(uHole, uHole * 1.7 + 0.001, length(vUv * 2.0 - 1.0));
         gl_FragColor = vec4(mix(uCore, uArm, t.g) * t.r * uBright * uMix * smoothstep(0.05, 0.4, face) * hole, 1.0); }`,
     side: THREE.DoubleSide, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
