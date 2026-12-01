@@ -4,5 +4,8 @@ export async function register() {
   if (process.env.NEXT_RUNTIME === 'nodejs') {
     const { startNightlyDotsSleep } = await import('./lib/dotsSleepScheduler');
     startNightlyDotsSleep();
+    // Conexiones de Microsoft 365 de cada persona (Outlook y Power BI), una vez al día. Apagado mientras TI no registre la app.
+    const { startConnectionsSync } = await import('./lib/connections/sync');
+    startConnectionsSync();
   }
 }

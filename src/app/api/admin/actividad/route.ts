@@ -5,6 +5,7 @@ import { listKeys } from '@/lib/agentKeys';
 import { brainIdForAccount, vaultPathFor } from '@/lib/brains';
 import { resumenCerebro, estadoDe, type FilaPersona, type Evento } from '@/lib/cerebro/actividad';
 import { withReqLang } from '@/lib/reqLang';
+import { getConnection } from '@/lib/connections/store';
 export const dynamic = 'force-dynamic';
 
 /**
@@ -22,6 +23,7 @@ async function _GET(request: NextRequest) {
     const llaves = (() => { try { return listKeys(a.id).map(k => ({ id: k.id, nombre: k.name, alcance: k.scope, ultimoUso: k.lastUsedAt || null, revocada: !!k.revokedAt })); } catch { return []; } })();
     const { eventos: ev, ...cerebro } = r;
     const fila: FilaPersona = { id: a.id, nombre: a.name, correo: a.email, rol: a.role, activa: a.isActive, ultimoIngreso: a.lastLoginAt || null, llaves, cerebro, estado: 'sin_entrar' };
+    try { const c = getConnection(a.id); fila.m365 = c ? { email: c.email, services: (['onedrive', 'outlook', 'powerbi'] as const).filter(s => c.services[s]).map(s => ({ onedrive: 'OneDrive', outlook: 'Outlook', powerbi: 'Power BI' })[s]) } : null; } catch { fila.m365 = null; }
     fila.estado = estadoDe(fila);
     personas.push(fila); eventos.push(...ev);
   }

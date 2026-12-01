@@ -142,7 +142,7 @@ export function detectLayout(rows: string[][], remembered?: Record<string, Targe
   return { headerRow: headerLooksLikeData ? -1 : headerRow, columns, mode: 'long', signature, kpiCol, valueCol };
 }
 
-export interface Item { row: number; slug: string | null; name: string; ym: string | null; kpi: string; v: number | null; raw: string }
+export interface Item { row: number; slug: string | null; name: string; ym: string | null; kpi: string; v: number | null; raw: string; note?: string }
 export interface Context { slug?: string | null; ym?: string | null; year: number }
 
 /** Las filas de la tabla a valores (distribuidor, mes, indicador, número). */
@@ -209,7 +209,7 @@ export function parseLine(text: string, ctx: Context): { ym: string | null; item
 
 // ---------------- vista previa y guardar ----------------
 
-export interface Change { slug: string; name: string; ym: string; kpi: string; kpiName: string; unit: string; from: number | null; to: number | null; row?: number }
+export interface Change { slug: string; name: string; ym: string; kpi: string; kpiName: string; unit: string; from: number | null; to: number | null; row?: number; note?: string }
 export interface Preview { changes: Change[]; unchanged: number; problems: { row?: number; text: string }[]; distributors: number; months: string[] }
 
 /** Lo que se va a cargar, comparado con lo que ya hay. Sin permiso o con el mes cerrado no entra. */
@@ -226,7 +226,7 @@ export function previewItems(items: Item[], w: Who, list: Distributor[], book: (
     if (k.unit === '%' && it.v !== null && Math.abs(it.v) > 1000) { problems.push({ row: it.row, text: `${k.name} for ${d.name}: ${it.raw} looks like an amount, not a percent. Check the column.` }); continue; }
     const key = `${d.slug}|${it.ym}|${it.kpi}`;
     const from = m?.values?.[it.kpi]?.v ?? null;
-    const ch: Change = { slug: d.slug, name: d.name, ym: it.ym, kpi: it.kpi, kpiName: k.name, unit: k.unit, from, to: it.v, row: it.row };
+    const ch: Change = { slug: d.slug, name: d.name, ym: it.ym, kpi: it.kpi, kpiName: k.name, unit: k.unit, from, to: it.v, row: it.row, ...(it.note ? { note: it.note } : {}) };
     if (seen.has(key)) { changes[seen.get(key)!] = ch; continue; }
     if (from === it.v) { unchanged++; continue; }
     seen.set(key, changes.length); changes.push(ch);
@@ -286,12 +286,12 @@ export const cleanMapping = (m: unknown): Record<string, Target> | null => {
 };
 
 /** Guarda los cambios de una vista previa ya revisada en el servidor. */
-export function applyChanges(changes: Change[], by: { id: string; name: string }, src: ValueSource, set: (slug: string, ym: string, vals: { kpi: string; v: unknown }[], by: { id: string; name: string }, src: ValueSource) => unknown): { saved: number; groups: number; failed: { text: string }[] } {
+export function applyChanges(changes: Change[], by: { id: string; name: string }, src: ValueSource, set: (slug: string, ym: string, vals: { kpi: string; v: unknown; note?: unknown }[], by: { id: string; name: string }, src: ValueSource) => unknown): { saved: number; groups: number; failed: { text: string }[] } {
   const groups = new Map<string, Change[]>(); const failed: { text: string }[] = []; let saved = 0;
   for (const c of changes) { const k = `${c.slug}|${c.ym}`; groups.set(k, [...(groups.get(k) || []), c]); }
   for (const [k, cs] of groups) {
     const [slug, ym] = k.split('|');
-    try { set(slug, ym, cs.map(c => ({ kpi: c.kpi, v: c.to })), by, src); saved += cs.length; }
+    try { set(slug, ym, cs.map(c => ({ kpi: c.kpi, v: c.to, ...(c.note ? { note: c.note } : {}) })), by, src); saved += cs.length; }
     catch (e: any) { failed.push({ text: `${cs[0].name} ${ym}: ${String(e?.message || e).slice(0, 160)}` }); }
   }
   return { saved, groups: groups.size, failed };

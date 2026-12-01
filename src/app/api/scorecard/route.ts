@@ -12,6 +12,8 @@ import {
 } from '@/lib/scorecardLoad';
 import { modelRead, modelReady, readLine } from '@/lib/scorecardModel';
 import { XlsxError, readXlsx, writeXlsx } from '@/lib/xlsx';
+import { getConnection } from '@/lib/connections/store';
+import { msReady, saveToOneDrive } from '@/lib/connections/microsoft';
 import { brainDistributors, daysFrom, findNode, gradeToFiche, planTask, planTaskDone, profileOf, taskStates, unlinkedBrainDistributors } from '@/lib/scorecardBrain';
 import { canSee, inMyTeam, people, who } from './auth';
 export const dynamic = 'force-dynamic';
@@ -257,7 +259,7 @@ async function loadPreview(w: Who, b: any) {
     if (!d) return NextResponse.json({ error: 'Open the distributor first.' }, { status: 400 });
     const text = String(b?.text || '').slice(0, 2000);
     const extra: { text: string }[] = [];
-    let found: { kpi: string; v: number; raw: string }[] = [], month = ym, usedModel = false;
+    let found: { kpi: string; v: number; raw: string }[] = [], month = ym, usedModel = false, photoNote = '';
     const context = `Distributor: ${d.name}. Month being scored: ${ym || 'not given'}.`;
     if (src === 'line') {
       if (text.trim().length < 3) return NextResponse.json({ error: 'Write what to load, for example: “Nov: 96% of target, pays in 38 days”.' }, { status: 400 });
@@ -269,9 +271,15 @@ async function loadPreview(w: Who, b: any) {
       try { const r = await modelRead({ imageBase64: img, text, year: ctx.year, context }); usedModel = true; found = r.items; month = r.ym || ym; if (r.unclear) extra.push({ text: `The Brain could not read: ${r.unclear}` }); }
       catch (e: any) { return NextResponse.json({ error: `The Brain could not read the photo: ${String(e?.message || e).slice(0, 160)}` }, { status: 502 }); }
       extra.push({ text: 'Read from a photo: check each value before loading.' });
+      // Con OneDrive prendido, la foto queda como evidencia en la carpeta de la app y su enlace va en la nota de cada valor.
+      const conn = getConnection(w.id);
+      if (conn?.services.onedrive && msReady()) {
+        try { const f = await saveToOneDrive(conn, `Scorecard/${d.slug}/${month || ym || 'photo'}/photo-${Date.now()}.jpg`, Buffer.from(img, 'base64'), 'image/jpeg'); photoNote = f.webUrl ? `Photo: ${f.webUrl}` : ''; extra.push({ text: 'The photo was saved in your OneDrive.' }); }
+        catch (e: any) { extra.push({ text: `The photo could not be saved in OneDrive (${String(e?.message || e).slice(0, 100)}).` }); }
+      }
     }
     if (!month) return NextResponse.json({ error: 'Say which month, for example “Nov 2026”.' }, { status: 400 });
-    const items: Item[] = found.map(f => ({ row: 0, slug: d.slug, name: d.name, ym: month!, kpi: f.kpi, v: f.v, raw: f.raw }));
+    const items: Item[] = found.map(f => ({ row: 0, slug: d.slug, name: d.name, ym: month!, kpi: f.kpi, v: f.v, raw: f.raw, ...(photoNote ? { note: photoNote } : {}) }));
     const preview = previewItems(items, w, list, getBook, extra);
     const previewId = keep({ by: w.id, items, src: 'brain' });
     return NextResponse.json({ ok: true, previewId, preview, usedModel, month });

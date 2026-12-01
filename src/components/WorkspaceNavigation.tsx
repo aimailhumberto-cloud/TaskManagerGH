@@ -52,7 +52,7 @@ export default function WorkspaceNavigation({
   const SCORE = 'M4 20V10m6 10V4m6 16v-7m4 7H2';
   const U = 'M16 11a4 4 0 10-8 0 4 4 0 008 0zM4 21a8 8 0 0116 0';
   // Cuentas propias (todas, incluida la del dueño): Inicio, Cerebro, Agenda, Tareas y, para gerencia, Usuarios.
-  const modern: string[][] = [['/inicio', L('Inicio', 'Home'), H], ['/cerebro', L('Cerebro', 'Brain'), B], ['/pedir', L('Pedir', 'Ask'), 'M4 5h16v11H9l-5 4z'], ['/mi-agenda', L('Agenda', 'Agenda'), A], ['/tasks', L('Tareas', 'Tasks'), T], ['/scorecard', 'Scorecard', SCORE], ['/store-check', 'Store check', SC], ['/mi-agente', L('Mi agente', 'My agent'), 'M9 2v5m6-5v5M6 7h12v5a6 6 0 01-12 0V7zm6 11v4'], ...(canManage ? [['/usuarios', L('Usuarios', 'Users'), U]] : [])];
+  const modern: string[][] = [['/inicio', L('Inicio', 'Home'), H], ['/cerebro', L('Cerebro', 'Brain'), B], ['/pedir', L('Pedir', 'Ask'), 'M4 5h16v11H9l-5 4z'], ['/mi-agenda', L('Agenda', 'Agenda'), A], ['/tasks', L('Tareas', 'Tasks'), T], ['/scorecard', 'Scorecard', SCORE], ['/store-check', 'Store check', SC], ['/mi-agente', L('Mi agente', 'My agent'), 'M9 2v5m6-5v5M6 7h12v5a6 6 0 01-12 0V7zm6 11v4'], ['/conexiones', L('Conexiones', 'Connections'), 'M10 13a5 5 0 007 0l3-3a5 5 0 00-7-7l-1 1M14 11a5 5 0 00-7 0l-3 3a5 5 0 007 7l1-1'], ...(canManage ? [['/usuarios', L('Usuarios', 'Users'), U]] : [])];
   // Sin sesión propia (modo anterior): el menú histórico.
   const legacy: string[][] = [
     ['/', L('Inicio', 'Home'), H], ['/tasks', L('Tareas', 'Tasks'), T], ['/cerebro', L('Cerebro SMJ', 'SMJ Brain'), B],

@@ -55,6 +55,8 @@ export interface FilaPersona {
   cerebro: Omit<ResumenCerebro, 'eventos'>;
   /** Una frase para el administrador: ¿ya entró?, ¿ya conectó su agente?, ¿lo usa? */
   estado: 'sin_entrar' | 'sin_agente' | 'agente_sin_usar' | 'activo' | 'inactiva';
+  /** Microsoft 365 conectado (pantalla Connections): con qué correo y qué servicios están prendidos. */
+  m365?: { email: string; services: string[] } | null;
 }
 export function estadoDe(f: Pick<FilaPersona, 'activa' | 'ultimoIngreso' | 'llaves'> & { cerebro: { llamadas: number; pedidos: number; cambios: number } }): FilaPersona['estado'] {
   if (!f.activa) return 'inactiva';

@@ -66,6 +66,7 @@
     "test:store-check": "tsx scripts/test-store-check.ts",
     "test:scorecard": "tsx scripts/test-scorecard.ts && tsx scripts/test-scorecard-brain.ts && tsx scripts/test-scorecard-load.ts && tsx scripts/test-scorecard-agent.ts",
     "banco:scorecard": "tsx scripts/scorecard-banco.ts",
+    "test:conexiones": "tsx scripts/test-connections.ts",
     "test:rescate": "tsx scripts/test-rescate.ts",
     "test:panel": "tsx scripts/test-panel.ts",
     "test:contrato": "tsx scripts/test-contrato.ts",
