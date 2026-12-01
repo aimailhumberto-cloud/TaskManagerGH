@@ -6,7 +6,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
-  Book, Cell, Distributor, Grade, MonthRec, ORIGINAL, ORIGINAL_TOP10, ORIGINAL_YEAR, Person, PlanItem, Region, SMJ, ValueSource, Who,
+  Book, Cell, Distributor, Grade, MonthRec, ORIGINAL, ORIGINAL_MONTHS, ORIGINAL_TOP10, ORIGINAL_YEAR, Person, PlanItem, Region, SMJ, ValueSource, Who,
   addMonths, cleanNumber, cleanText, coreName, isActive, isMine, isSlug, isYm, prevActive, scoreMonth, slugify, ymOf, MAX_BONUS,
 } from './scorecard';
 
@@ -56,11 +56,55 @@ function seedDistributors(now = new Date().toISOString()): Distributor[] {
 export function listDistributors(): Distributor[] {
   const f = file('distributors.json');
   const got = readJson<{ distributors: Distributor[] }>(f);
-  if (got?.distributors) return got.distributors;
+  if (got?.distributors) { applyOriginalMonths(got.distributors); return got.distributors; }
   const seeded = seedDistributors();
   writeJson(f, { distributors: seeded });
   if (!readJson(file('regions.json'))) writeJson(file('regions.json'), { regions: seedRegions() });
+  applyOriginalMonths(seeded);
   return seeded;
+}
+
+/**
+ * Los meses que ya estaban calificados en el scorecard original (ORIGINAL_MONTHS) entran una sola vez, con origen «original».
+ * Lo vacío se llena; si alguien ya escribió otro valor en ese indicador, el del original queda como propuesta por aceptar
+ * (no se pisa); un mes cerrado no se toca. Queda anotado en seeds.json y en el historial de cada distribuidor.
+ */
+const ORIGINAL_BY: Person = { id: 'original', name: 'Original scorecard' };
+let seedingMonths = false;
+function applyOriginalMonths(list: Distributor[]) {
+  if (seedingMonths) return;
+  const sf = file('seeds.json');
+  const done = readJson<{ applied: Record<string, string> }>(sf) || { applied: {} };
+  const todo = Object.keys(ORIGINAL_MONTHS).filter(ym => !done.applied[`original-${ym}`]);
+  if (!todo.length) return;
+  seedingMonths = true;
+  try {
+    for (const ym of todo) {
+      const report: string[] = [];
+      for (const [slug, vals] of Object.entries(ORIGINAL_MONTHS[ym])) {
+        if (!list.some(d => d.slug === slug)) { report.push(`${slug}: not found`); continue; }
+        const b = getBook(slug);
+        if (b.months[ym]?.closed) { report.push(`${slug}: month closed, skipped`); continue; }
+        const m = month(b, ym); const at = new Date().toISOString(); let n = 0;
+        for (const [kpi, v] of Object.entries(vals)) {
+          if (!KNOWN_KPIS.has(kpi) || typeof v !== 'number') continue;
+          const cur = m.values[kpi];
+          if (!cur || cur.v === null) {
+            m.values[kpi] = { v, src: 'original', by: ORIGINAL_BY.name, at }; n++;
+            log(slug, { by: ORIGINAL_BY.name, byId: ORIGINAL_BY.id, action: 'value', ym, kpi, from: null, to: v, src: 'original', note: 'October from the original scorecard' });
+          } else if (cur.v !== v) {
+            m.pending = { ...(m.pending || {}), [kpi]: { v, src: 'original', by: ORIGINAL_BY.name, at, note: 'Value in the original scorecard' } }; n++;
+            log(slug, { by: ORIGINAL_BY.name, byId: ORIGINAL_BY.id, action: 'propose', ym, kpi, from: cur.v, to: v, src: 'original', note: 'Value in the original scorecard' });
+          }
+        }
+        if (n) saveBook(b);
+        report.push(`${slug}: ${n}`);
+      }
+      done.applied[`original-${ym}`] = `${new Date().toISOString()} · ${report.join('; ')}`;
+    }
+    writeJson(sf, done);
+  } catch (e) { console.error('scorecard original months', e); }
+  finally { seedingMonths = false; }
 }
 function saveDistributors(list: Distributor[]) { writeJson(file('distributors.json'), { distributors: list }); }
 export const getDistributor = (slug: string): Distributor | null => (isSlug(slug) ? listDistributors().find(d => d.slug === slug) || null : null);

@@ -42,11 +42,16 @@ recent_actions:
   - date: 2026-10-01
     type: revision_catalogo
     summary: Revisión de SKUs para Canadá.
+carries_brand:
+  - "[[Brand - Chubby]]"
+  - Busta
+  - Chubby 24x250ml
 relations:
   supplies_client:
     - "[[Customer - Walmart Canada]]"
     - "[[Customer - Old Shop]]"
     - "[[Customer - Far Away]]"
+    - "[[Customer - Montreal Foods]]"
   has_channel:
     - "[[Channel - MW Ethnic]]"
 ---
@@ -81,6 +86,24 @@ market: "[[Market - Canada]]"
 ---
 # Far Away (sin ciudad)
 `;
+const MONTREAL = `---
+id: cust-montreal-foods
+title: "Customer: Montreal Foods"
+type: customer
+memory_tier: long_term
+based_in_city: Montreal
+based_in_country: Canada
+---
+# Montreal Foods
+`;
+const CHUBBY = `---
+id: brand-chubby
+title: "Brand: Chubby"
+type: brand
+memory_tier: long_term
+---
+# Chubby
+`;
 const CHANNEL = `---
 id: channel-mw-ethnic
 title: "Morgan Williams: Ethnic"
@@ -102,6 +125,9 @@ async function main() {
   fs.writeFileSync(path.join(ext, 'Customer - Old Shop.md'), OLD);
   fs.writeFileSync(path.join(ext, 'Customer - Far Away.md'), FAR);
   fs.writeFileSync(path.join(ext, 'Channel - MW Ethnic.md'), CHANNEL);
+  fs.writeFileSync(path.join(ext, 'Customer - Montreal Foods.md'), MONTREAL);
+  fs.mkdirSync(path.join(vault, '03-Portfolio-Supply'), { recursive: true });
+  fs.writeFileSync(path.join(vault, '03-Portfolio-Supply', 'Brand - Chubby.md'), CHUBBY);
   // Un evento del motor (correo) que toca la ficha.
   const evDir = path.join(root, 'dots-sleep', 'cerebro', 'eventos'); fs.mkdirSync(evDir, { recursive: true });
   const now = new Date();
@@ -144,7 +170,11 @@ async function main() {
   const m = B.mapOf(d2, p);
   t('C2 país y sede', m.iso === 'CA' && m.home?.name === 'Toronto' && m.country === 'Canada', JSON.stringify(m.home));
   t('C3 zonas ubicadas y la desconocida sin lugar', m.zones.find(z => z.name === 'Toronto')?.spot?.name === 'Toronto' && (m.zones.find(z => z.name === 'Ontario')?.spot?.r || 0) > 0 && m.zones.find(z => z.name === 'Narnia')?.spot === null);
-  t('C4 clientes y canales como puntos; el que no tiene ciudad queda aparte', m.points.find(x => x.id === 'cust-walmart-canada')?.spot?.name === 'Mississauga' && m.points.find(x => x.id === 'channel-mw-ethnic')?.kind === 'channel' && m.points.find(x => x.id === 'cust-far-away')?.spot === null, JSON.stringify(m.points));
+  const pt = (id: string) => m.points.find(x => x.id === id);
+  t('C4 clientes de la misma ciudad (o sin ciudad) van en el anillo alrededor del distribuidor', pt('cust-walmart-canada')?.spot?.name === 'Mississauga' && pt('cust-walmart-canada')?.ring === true && pt('channel-mw-ethnic')?.kind === 'channel' && pt('channel-mw-ethnic')?.ring === true && pt('cust-far-away')?.spot === null && pt('cust-far-away')?.ring === true, JSON.stringify(m.points));
+  t('C4b el cliente de otra ciudad conocida va en su lugar', pt('cust-montreal-foods')?.spot?.name === 'Montreal' && pt('cust-montreal-foods')?.ring === false);
+  const brands = m.points.filter(x => x.kind === 'brand');
+  t('C4c marcas en el anillo, sin empaques', brands.map(b => b.name).sort().join(',') === 'Busta,Chubby' && brands.every(b => b.ring) && brands.find(b => b.name === 'Chubby')?.url === '/cerebro?node=brand-chubby' && brands.find(b => b.name === 'Busta')?.url === null, JSON.stringify(brands));
   t('C5 sin ficha: mapa solo con lo del scorecard', (() => { const mm = B.mapOf({ ...d2, zones: [] }, null); return mm.iso === 'CA' && mm.points.length === 0 && !!mm.home; })());
   t('C6 ficha privada: sin clientes', B.mapOf(d2, { ...p, locked: true }).points.length === 0);
 
@@ -220,6 +250,30 @@ async function main() {
   t('F10 al renombrar una región, quien la cubre la sigue', JSON.stringify(ST.getStructure().people['u-rm'].regions) === '["Eastern Caribbean"]');
   ST.setPerson('u-rep', { position: '', reportsTo: null, regions: [] }, known);
   t('F11 una persona sin datos sale del archivo', !ST.getStructure().people['u-rep']);
+
+  // H. Octubre del scorecard original: entra una sola vez, con origen «original», y da la misma nota que el original.
+  const S = await import('../src/lib/scorecard');
+  process.env.SCORECARD_DIR = path.join(root, 'sc3'); // una instalación nueva: las secciones de arriba tocaron octubre de Morgan Williams
+  D.listDistributors();
+  const lumOct = D.getBook('lumnat-distributors-ltd').months['2026-10'];
+  t('H1 los 10 traen octubre del original', Object.keys(S.ORIGINAL_MONTHS['2026-10']).every(slug => Object.values(D.getBook(slug).months['2026-10']?.values || {}).some(c => c.src === 'original')) && lumOct?.values.vol?.v === 90 && lumOct?.values.vol?.src === 'original');
+  const want: Record<string, string> = { 'lumnat-distributors-ltd': '75 B', 'morgan-williams-international-inc': '33.2 F', 'united-food-brands': '36.5 F', 'satex-agencies-bv': '63.5 C', 'facey-trading-svg-limited': '35.3 F', 'sunfoods-enterprises': '58.2 C', 'springfield-trading-1959-ltd': '47.6 D', 'geo-f-huggins-co-grenada-ltd': '88 A', 'prime-distributors-ltd': '68 C', 'ram-s-trading-limited': '56 C' };
+  const got = Object.keys(want).map(slug => { const ms = S.scoreMonth(D.getBook(slug), '2026-10', S.ORIGINAL, D.getDistributor(slug)!); return `${ms.score} ${ms.grade}`; });
+  t('H2 con la fórmula original da lo mismo que el original', JSON.stringify(got) === JSON.stringify(Object.values(want)), JSON.stringify(got));
+  t('H3 la página lo reconoce como dato del original', S.hasOriginalValues(D.getBook('lumnat-distributors-ltd'), '2026-10'));
+  const before = JSON.stringify(D.getBook('lumnat-distributors-ltd')); D.listDistributors(); D.listDistributors();
+  t('H4 no se vuelve a cargar', JSON.stringify(D.getBook('lumnat-distributors-ltd')) === before);
+  // Si alguien ya había escrito otro valor, el del original queda por aceptar (no se pisa); un mes cerrado no se toca.
+  const sc2 = path.join(root, 'sc2'); process.env.SCORECARD_DIR = sc2;
+  fs.mkdirSync(path.join(sc2, 'books'), { recursive: true });
+  fs.writeFileSync(path.join(sc2, 'books', 'lumnat-distributors-ltd.json'), JSON.stringify({ slug: 'lumnat-distributors-ltd', months: { '2026-10': { values: { vol: { v: 95, src: 'manual', by: 'HB', at: '2026-11-02' } } } } }));
+  fs.writeFileSync(path.join(sc2, 'books', 'prime-distributors-ltd.json'), JSON.stringify({ slug: 'prime-distributors-ltd', months: { '2026-10': { values: {}, closed: { by: 'HB', at: '2026-11-05', formula: 'smj@1' } } } }));
+  D.listDistributors();
+  const l2 = D.getBook('lumnat-distributors-ltd').months['2026-10'];
+  t('H5 no pisa lo escrito a mano: queda por aceptar', l2.values.vol.v === 95 && l2.pending?.vol?.v === 90 && l2.pending?.vol?.src === 'original' && l2.values.yoy?.v === 100, JSON.stringify(l2));
+  t('H6 un mes cerrado no se toca', Object.keys(D.getBook('prime-distributors-ltd').months['2026-10'].values).length === 0);
+  t('H7 queda anotado', /lumnat-distributors-ltd: 11/.test(fs.readFileSync(path.join(sc2, 'seeds.json'), 'utf8')) && /prime-distributors-ltd: month closed/.test(fs.readFileSync(path.join(sc2, 'seeds.json'), 'utf8')));
+  process.env.SCORECARD_DIR = path.join(root, 'sc');
 
   // G. El vault real no se tocó: todo quedó en la carpeta temporal.
   t('G1 escribe en la carpeta temporal', fs.existsSync(path.join(root, 'sc', 'structure.json')) && fs.existsSync(path.join(root, 'sc', 'regions.json')));

@@ -129,6 +129,26 @@ export const ORIGINAL_TOP10: SeedDistributor[] = [
   { slug: 'ram-s-trading-limited', name: "Ram's Trading Limited", short: "Ram's Trading", country: 'St. Kitts', region: 'OECS', qty: 62471 },
 ];
 export const ORIGINAL_YEAR = 2026;
+/**
+ * Los meses ya calificados en el scorecard original, igual que estaban (pestaña Grade de cada distribuidor, copiada por HB el 1-dic).
+ * Vacío en el original = no viene aquí. Con la fórmula original dan: Lumnat 75 B, Morgan Williams 33.2 F, United Food Brands 36.5 F,
+ * Satex 63.5 C, Facey 35.3 F, Sunfoods 58.2 C, Springfield 47.6 D, Geo F. Huggins 88 A, Prime 68 C, Ram's 56 C (promedio 56.1).
+ * Se cargan una sola vez con origen «original» (ver applyOriginalMonths en scorecardStore.ts).
+ */
+export const ORIGINAL_MONTHS: Record<string, Record<string, Record<string, number>>> = {
+  '2026-10': {
+    'lumnat-distributors-ltd': { vol: 90, yoy: 100, sku: 80, nd: 75, oos: 4, fc: 80, pog: 70, promo: 100, rep: 90, pay: 0, claim: 0 },
+    'morgan-williams-international-inc': { vol: 13, yoy: 29, sku: 80, nd: 60, oos: 80, fc: 10, pog: 10, promo: 80, rep: 90, pay: 57 },
+    'united-food-brands': { vol: 85, yoy: -23, sku: 70, nd: 65, oos: 90, fc: 80, pog: 60, promo: 10, rep: 80, pay: -5, claim: 0 },
+    'satex-agencies-bv': { vol: 85, yoy: -24, sku: 80, nd: 85, oos: 4, fc: 85, pog: 70, promo: 85, rep: 95, pay: -5, claim: 0 },
+    'facey-trading-svg-limited': { vol: 73, yoy: -4, sku: 80, nd: 60, oos: 8, fc: 85, pog: 60, promo: 75, rep: 85, pay: 86.6, claim: 0 },
+    'sunfoods-enterprises': { vol: 100, yoy: -15, sku: 90, rep: 85, pay: 110 },
+    'springfield-trading-1959-ltd': { vol: 93, yoy: 5, sku: 85, nd: 0, oos: 14, fc: 105, pog: 0, promo: 80, rep: 100, pay: 60 },
+    'geo-f-huggins-co-grenada-ltd': { vol: 111, yoy: 126, sku: 85, nd: 75, oos: 3, fc: 85, pog: 70, promo: 85, rep: 95, pay: 3.62, claim: 0 },
+    'prime-distributors-ltd': { vol: 106, yoy: -21, sku: 85, nd: 85, oos: 0, fc: 90, pog: 70, promo: 10, rep: 85, pay: -6.74, claim: 8 },
+    'ram-s-trading-limited': { vol: 50, yoy: -68, sku: 80, nd: 75, oos: 5, fc: 85, pog: 70, promo: 85, rep: 95, pay: 26, claim: 0 },
+  },
+};
 
 // ---------------- datos ----------------
 

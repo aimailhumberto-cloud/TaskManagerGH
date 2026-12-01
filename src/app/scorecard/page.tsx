@@ -25,7 +25,7 @@ type BrainProfile = {
   notes: string; recent: { date: string; summary: string }[]; tasks: { id: string; title: string; dueDate: string | null; done: boolean }[];
 };
 type Spot = { name: string; iso: string; lat: number; lon: number; r: number | null };
-type MapData = { iso: string | null; country: string; home: (Spot & { label: string }) | null; zones: { name: string; spot: Spot | null }[]; points: { id: string; name: string; kind: 'client' | 'channel'; place: string; spot: Spot | null; url: string }[] };
+type MapData = { iso: string | null; country: string; home: (Spot & { label: string }) | null; zones: { name: string; spot: Spot | null }[]; points: { id: string; name: string; kind: 'brand' | 'channel' | 'client'; place: string; spot: Spot | null; url: string | null; ring: boolean }[] };
 type TimelineItem = { date: string; kind: 'grade' | 'plan' | 'email' | 'meeting' | 'visit' | 'task' | 'note' | 'followup'; title: string; detail?: string; by?: string; url?: string; upcoming?: boolean; overdue?: boolean; ym?: string; due?: string };
 type LogEntry = { at: string; by: string; action: string; ym?: string; kpi?: string; from?: unknown; to?: unknown; src?: string; note?: string };
 type DistData = { me: Me; ym: string; distributor: Distributor; book: Book; log: LogEntry[]; canEdit: boolean; rank: number | null; ranked: number; share: number | null; company: Summary; regions: Region[]; people: Person[]; profile: BrainProfile | null; brainOptions: FromBrain[]; planDone: Record<string, boolean>; map: MapData | null; timeline: TimelineItem[]; places: string[] };
@@ -837,18 +837,20 @@ function DistributorMap({ data, post, busy, L }: { data: DistData; post: Post; b
   if (!m.iso || (shapes && !sh)) return <div className={card}>{head}<p className="text-sm text-slate-500">{m.iso ? L('Todavía no hay mapa para este país.', 'There is no map for this country yet.') : L('Pon el país del distribuidor para ver su mapa.', 'Set the distributor country to see its map.')}</p>{zoneEditor}</div>;
   if (!sh) return <div className={card}>{head}<div className="h-48 animate-pulse rounded-xl bg-[#f2f6fd]" />{zoneEditor}</div>;
 
-  // Qué se ve: lo suyo (sede, zonas, clientes con lugar) con margen; o todo el país.
-  const placed = m.points.filter(p => p.spot);
-  const spots: { lat: number; lon: number; r: number }[] = [...(m.home ? [{ ...m.home, r: 0 }] : []), ...m.zones.filter(z => z.spot).map(z => ({ ...z.spot!, r: (z.spot!.r || 0) / 111 })), ...placed.map(p => ({ ...p.spot!, r: 0 }))];
+  // El distribuidor siempre en su ciudad (si no se sabe, al centro del país). Alrededor, en anillos: marcas, canales y clientes.
+  // Lo que está en otra ciudad conocida va en su lugar, unido al distribuidor con una línea.
+  const home = m.home || { lat: (sh.box[1] + sh.box[3]) / 2, lon: (sh.box[0] + sh.box[2]) / 2, label: data.distributor.short || data.distributor.name, name: '', iso: m.iso, r: null };
+  const away = m.points.filter(p => !p.ring && p.spot);
+  const spots: { lat: number; lon: number; r: number }[] = [...m.zones.filter(z => z.spot).map(z => ({ ...z.spot!, r: (z.spot!.r || 0) / 111 })), ...away.map(p => ({ ...p.spot!, r: 0 }))];
   let [x0, y0, x1, y1] = sh.box;
-  if (!whole && spots.length) {
-    x0 = Math.min(...spots.map(p => p.lon - p.r / Math.cos((p.lat * Math.PI) / 180))); x1 = Math.max(...spots.map(p => p.lon + p.r / Math.cos((p.lat * Math.PI) / 180)));
-    y0 = Math.min(...spots.map(p => p.lat - p.r)); y1 = Math.max(...spots.map(p => p.lat + p.r));
-    const minSpan = 2.5, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-    const hy = Math.max((y1 - y0) / 2 * 1.35, minSpan / 2), hx = Math.max((x1 - x0) / 2 * 1.35, minSpan / 2);
-    x0 = cx - hx; x1 = cx + hx; y0 = cy - hy; y1 = cy + hy;
+  if (!whole) {
+    // Centrado en el distribuidor, con lo de afuera (zonas y clientes en otra ciudad) adentro.
+    const cosH = Math.cos((home.lat * Math.PI) / 180);
+    let hy = 1.3, hx = 1.3 / cosH;
+    for (const p of spots) { hy = Math.max(hy, (Math.abs(p.lat - home.lat) + p.r) * 1.25); hx = Math.max(hx, (Math.abs(p.lon - home.lon) + p.r / cosH) * 1.25); }
+    x0 = home.lon - hx; x1 = home.lon + hx; y0 = home.lat - hy; y1 = home.lat + hy;
   }
-  const H = Math.round(Math.min(420, Math.max(240, W * 0.56))), k = Math.cos((((y0 + y1) / 2) * Math.PI) / 180);
+  const H = Math.round(Math.min(440, Math.max(280, W * 0.6))), k = Math.cos((((y0 + y1) / 2) * Math.PI) / 180);
   const sc = Math.min(W / ((x1 - x0) * k), H / (y1 - y0));
   const ox = (W - (x1 - x0) * k * sc) / 2, oy = (H - (y1 - y0) * sc) / 2;
   const px = (lon: number) => ox + (lon - x0) * k * sc, py = (lat: number) => oy + (y1 - lat) * sc;
@@ -860,53 +862,75 @@ function DistributorMap({ data, post, busy, L }: { data: DistData; post: Post; b
     for (const r of c.rings) { if (r.box[2] < vx0 || r.box[0] > vx1 || r.box[3] < vy0 || r.box[1] > vy1) continue; for (let i = 0; i < r.pts.length; i += 2) d += `${i ? 'L' : 'M'}${px(r.pts[i]).toFixed(1)},${py(r.pts[i + 1]).toFixed(1)}`; d += 'Z'; }
     if (d) paths.push({ iso, d });
   }
-  // Clientes muy cerca de la sede o entre sí: se corren alrededor para que cada uno se vea y se pueda tocar.
-  const taken: { x: number; y: number }[] = m.home ? [{ x: px(m.home.lon), y: py(m.home.lat) }] : [];
-  const free = (x: number, y: number) => taken.every(t => Math.hypot(t.x - x, t.y - y) >= 15);
-  const dots = placed.map(p => {
-    const x0p = px(p.spot!.lon), y0p = py(p.spot!.lat); let x = x0p, y = y0p;
-    for (let i = 0; !free(x, y) && i < 60; i++) { const a = i * 0.9, rr = 16 + 4 * Math.floor(i / 7); x = x0p + rr * Math.cos(a); y = y0p + rr * Math.sin(a); }
-    taken.push({ x, y }); return { ...p, x, y, moved: x !== x0p || y !== y0p, ax: x0p, ay: y0p };
+  const hx0 = px(home.lon), hy0 = py(home.lat);
+  // Anillos: uno por grupo; si un grupo no cabe en su anillo, sigue en el siguiente.
+  const groups = (['brand', 'channel', 'client'] as const).map(kind => m.points.filter(p => p.ring && p.kind === kind)).filter(g => g.length);
+  const maxR = Math.max(60, Math.min(W, H) / 2 - 26);
+  const plan: { kind: MapData['points'][number]['kind']; items: MapData['points'] }[] = [];
+  const cap = (r: number) => Math.max(4, Math.floor((2 * Math.PI * r) / 30));
+  {
+    let guess = groups.length;
+    for (let pass = 0; pass < 3; pass++) {
+      plan.length = 0; let i = 0;
+      for (const g of groups) { let rest = g; while (rest.length) { const r = (maxR * (i + 1)) / Math.max(1, guess); const c = cap(r); plan.push({ kind: g[0].kind, items: rest.slice(0, c) }); rest = rest.slice(c); i++; } }
+      if (plan.length === guess) break; guess = plan.length;
+    }
+  }
+  const ringR = (i: number) => (maxR * (i + 1)) / Math.max(1, plan.length);
+  const COLOR: Record<string, string> = { brand: '#6b4fd8', channel: '#c47f00', client: '#0b7a3b' };
+  type Dot = MapData['points'][number] & { x: number; y: number; a: number; ringIndex: number; label: boolean };
+  const dots: Dot[] = [];
+  plan.forEach((ring, i) => {
+    const r = ringR(i), n = ring.items.length, turn = i * 0.5;
+    ring.items.forEach((p, j) => { const a = -Math.PI / 2 + turn + (2 * Math.PI * j) / n; dots.push({ ...p, x: hx0 + r * Math.cos(a), y: hy0 + r * Math.sin(a), a, ringIndex: i, label: n <= 14 }); });
   });
+  for (const p of away) dots.push({ ...p, x: px(p.spot!.lon), y: py(p.spot!.lat), a: 0, ringIndex: -1, label: true });
   const picked = dots.find(d => d.id === sel) || null;
-  const unplaced = m.points.filter(p => !p.spot);
-  const missingZones = m.zones.filter(z => !z.spot);
+  const unplaced: MapData['points'] = [];
+  const missingZones = m.zones.filter(z => z.spot === null);
+  const short = (t: string) => (t.length > 18 ? `${t.slice(0, 17)}…` : t);
+  const kindName = (k: string) => (k === 'brand' ? L('Marca', 'Brand') : k === 'channel' ? L('Canal', 'Channel') : L('Cliente', 'Client'));
   return (
     <div className={card}>
       {head}
       <div ref={setBox}><svg viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full rounded-xl bg-[#eaf2fb]" role="img" aria-label={`Map of ${m.country}`} onClick={() => setSel(null)}>
         {paths.map(p => <path key={p.iso} d={p.d} fill={p.iso === m.iso ? '#ffffff' : '#f3f5f9'} stroke={p.iso === m.iso ? '#9fb6dc' : '#d5dde9'} strokeWidth={p.iso === m.iso ? 1 : 0.7} strokeLinejoin="round" />)}
-        {m.zones.filter(z => z.spot).map(z => { const r = Math.max(14, ((z.spot!.r || 0) / 111) * sc); return <g key={z.name} pointerEvents="none"><circle cx={px(z.spot!.lon)} cy={py(z.spot!.lat)} r={r} fill="rgba(10,63,191,0.10)" stroke="#0a3fbf" strokeOpacity="0.45" strokeDasharray="4 4" /><text x={px(z.spot!.lon)} y={py(z.spot!.lat) - r - 4} textAnchor="middle" fontSize="11" fontWeight="600" fill="#1b4e9e" paintOrder="stroke" stroke="#eaf2fb" strokeWidth="3">{z.name}</text></g>; })}
-        {dots.map(d => <g key={d.id} role="button" tabIndex={0} aria-label={d.name} className="cursor-pointer outline-none" onClick={e => { e.stopPropagation(); setSel(d.id === sel ? null : d.id); }} onKeyDown={e => { if (e.key === 'Enter') setSel(d.id); }}>
-          {d.moved && <line x1={d.ax} y1={d.ay} x2={d.x} y2={d.y} stroke="#7a8aa3" strokeWidth="1" strokeOpacity="0.6" />}
-          <circle cx={d.x} cy={d.y} r="13" fill="transparent" />
-          <circle cx={d.x} cy={d.y} r={d.id === sel ? 7 : 5.5} fill={d.kind === 'channel' ? '#c47f00' : '#0b7a3b'} stroke="#fff" strokeWidth="2" />
-          <title>{d.name}</title>
-        </g>)}
-        {m.home && <g pointerEvents="none"><circle cx={px(m.home.lon)} cy={py(m.home.lat)} r="8.5" fill="#0a3fbf" stroke="#fff" strokeWidth="2.5" /><text x={px(m.home.lon) + 12} y={py(m.home.lat) + 4} fontSize="12" fontWeight="700" fill="#0b1f4d" paintOrder="stroke" stroke="#eaf2fb" strokeWidth="3">{m.home.label}</text></g>}
+        {m.zones.filter(z => z.spot).map(z => { const r = Math.max(14, ((z.spot!.r || 0) / 111) * sc); return <g key={z.name} pointerEvents="none"><circle cx={px(z.spot!.lon)} cy={py(z.spot!.lat)} r={r} fill="rgba(10,63,191,0.08)" stroke="#0a3fbf" strokeOpacity="0.4" strokeDasharray="4 4" /><text x={px(z.spot!.lon)} y={py(z.spot!.lat) - r - 4} textAnchor="middle" fontSize="11" fontWeight="600" fill="#1b4e9e" paintOrder="stroke" stroke="#eaf2fb" strokeWidth="3">{z.name}</text></g>; })}
+        {plan.map((ring, i) => <circle key={`ring${i}`} cx={hx0} cy={hy0} r={ringR(i)} fill="none" stroke={COLOR[ring.kind]} strokeOpacity="0.35" strokeDasharray="2 4" pointerEvents="none" />)}
+        {dots.filter(d => d.ringIndex < 0).map(d => <line key={`l${d.id}`} x1={hx0} y1={hy0} x2={d.x} y2={d.y} stroke={COLOR[d.kind]} strokeOpacity="0.5" strokeWidth="1.2" strokeDasharray="5 4" pointerEvents="none" />)}
+        {dots.map(d => {
+          const right = d.ringIndex < 0 ? true : Math.cos(d.a) >= -0.2, below = d.ringIndex >= 0 && Math.sin(d.a) > 0.6;
+          return (
+            <g key={d.id} role="button" tabIndex={0} aria-label={`${kindName(d.kind)}: ${d.name}`} className="cursor-pointer outline-none" onClick={e => { e.stopPropagation(); setSel(d.id === sel ? null : d.id); }} onKeyDown={e => { if (e.key === 'Enter') setSel(d.id); }}>
+              <circle cx={d.x} cy={d.y} r="13" fill="transparent" />
+              {d.kind === 'brand' ? <rect x={d.x - 6} y={d.y - 6} width="12" height="12" rx="3" fill={COLOR.brand} stroke="#fff" strokeWidth="2" transform={d.id === sel ? `rotate(45 ${d.x} ${d.y})` : undefined} /> : <circle cx={d.x} cy={d.y} r={d.id === sel ? 7 : 5.5} fill={COLOR[d.kind]} stroke="#fff" strokeWidth="2" />}
+              {d.label && <text x={d.x + (below ? 0 : right ? 10 : -10)} y={d.y + (below ? 18 : 4)} textAnchor={below ? 'middle' : right ? 'start' : 'end'} fontSize="10.5" fontWeight={d.kind === 'brand' ? 700 : 500} fill="#0b1f4d" paintOrder="stroke" stroke="#ffffff" strokeWidth="3">{short(d.name)}</text>}
+              <title>{d.name}</title>
+            </g>
+          );
+        })}
+        <g pointerEvents="none"><circle cx={hx0} cy={hy0} r="10" fill="#0a3fbf" stroke="#fff" strokeWidth="3" /><text x={hx0} y={hy0 - 16} textAnchor="middle" fontSize="12.5" fontWeight="700" fill="#0b1f4d" paintOrder="stroke" stroke="#eaf2fb" strokeWidth="3.5">{home.label}</text></g>
       </svg></div>
       {picked && (
         <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-[#dbe4f3] bg-[#f7f9fe] px-3 py-2 text-sm">
-          <span className="font-semibold text-slate-900">{picked.name}</span><span className="text-xs text-slate-500">{picked.kind === 'channel' ? L('Canal', 'Channel') : L('Cliente', 'Client')} · {picked.spot?.name}</span>
-          <a href={picked.url} className="ml-auto text-xs font-semibold text-[#0a3fbf]">{L('Abrir en el Cerebro', 'Open in the Brain')} →</a>
+          <span className="font-semibold text-slate-900">{picked.name}</span><span className="text-xs text-slate-500">{kindName(picked.kind)}{picked.ringIndex < 0 && picked.spot ? ` · ${picked.spot.name}` : picked.kind !== 'brand' && !picked.spot ? ` · ${L('sin ciudad en su ficha', 'no city in its profile')}` : ''}</span>
+          {picked.url && <a href={picked.url} className="ml-auto text-xs font-semibold text-[#0a3fbf]">{L('Abrir en el Cerebro', 'Open in the Brain')} →</a>}
         </div>
       )}
       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
         <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-[#0a3fbf] align-middle" />{L('Distribuidor', 'Distributor')}</span>
-        <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-[#0b7a3b] align-middle" />{L('Cliente', 'Client')}</span>
+        <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-[#6b4fd8] align-middle" />{L('Marca', 'Brand')}</span>
         <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-[#c47f00] align-middle" />{L('Canal', 'Channel')}</span>
+        <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-[#0b7a3b] align-middle" />{L('Cliente', 'Client')}</span>
         <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full border border-dashed border-[#0a3fbf] bg-[#dfe8f7] align-middle" />{L('Zona', 'Zone')}</span>
-        {!m.home && <span className="text-amber-700">{L('Sin ciudad conocida para la sede.', 'No known city for its base.')}</span>}
-        {!m.zones.length && <span>{data.canEdit ? L('Sin zonas: tócalas en «Zonas».', 'No zones yet: add them in “Zones”.') : L('Sin zonas.', 'No zones yet.')}</span>}
+        {!m.home && <span className="text-amber-700">{L('No se sabe su ciudad: va al centro del país.', 'Its city is unknown: shown at the center of the country.')}</span>}
+        {!m.points.length && <span>{L('Sin marcas, canales ni clientes en su ficha.', 'No brands, channels or clients in its profile.')}</span>}
+        {!m.zones.length && <span>{data.canEdit ? L('Sin zonas: agrégalas en «Zonas».', 'No zones yet: add them in “Zones”.') : L('Sin zonas.', 'No zones yet.')}</span>}
       </div>
       {(unplaced.length > 0 || missingZones.length > 0) && (
         <details className="mt-2 text-xs text-slate-600">
-          <summary className="cursor-pointer font-semibold text-slate-500">{L('Sin ubicación en el mapa', 'Not on the map')} ({unplaced.length + missingZones.length})</summary>
-          <div className="mt-1 flex flex-wrap gap-1.5">
-            {missingZones.map(z => <span key={z.name} className="rounded-full border border-dashed border-[#9fb6dc] px-2 py-0.5">{L('Zona', 'Zone')}: {z.name}</span>)}
-            {unplaced.map(p => <a key={p.id} href={p.url} className="rounded-full border border-[#dbe4f3] bg-white px-2 py-0.5 hover:border-[#0a3fbf]">{p.name}</a>)}
-          </div>
-          <p className="mt-1 text-slate-500">{L('Salen en el mapa cuando su ficha tiene una ciudad conocida.', 'They show on the map once their profile has a known city.')}</p>
+          <summary className="cursor-pointer font-semibold text-slate-500">{L('Zonas sin ubicación', 'Zones not on the map')} ({missingZones.length})</summary>
+          <div className="mt-1 flex flex-wrap gap-1.5">{missingZones.map(z => <span key={z.name} className="rounded-full border border-dashed border-[#9fb6dc] px-2 py-0.5">{z.name}</span>)}</div>
         </details>
       )}
       {zoneEditor}

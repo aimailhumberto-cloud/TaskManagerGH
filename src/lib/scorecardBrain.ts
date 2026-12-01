@@ -47,7 +47,7 @@ export interface BrainProfile {
   id: string; title: string; locked: boolean; openUrl: string;
   country: string; city: string; address: string; market: string;
   paymentTerms: string; paymentDays: number | null; orderFrequency: string; incoterm: string;
-  brands: string[]; clients: BrainClient[]; people: { id: string; name: string }[]; projects: string[];
+  brands: string[]; brandLinks: { name: string; id: string | null }[]; clients: BrainClient[]; people: { id: string; name: string }[]; projects: string[];
   contacts: { name: string; email?: string; phone?: string }[];
   lastEmail: { subject: string; date: string; from: string } | null; nextFollowup: { date: string; action: string } | null;
   notes: string; recent: { date: string; summary: string }[];
@@ -87,7 +87,7 @@ export function profileOf(n: BrainNode, w: Who): BrainProfile {
   const base: BrainProfile = {
     id: n.id, title: n.title, locked, openUrl: `/cerebro?node=${encodeURIComponent(n.id)}`,
     country: '', city: '', address: '', market: '', paymentTerms: '', paymentDays: null, orderFrequency: '', incoterm: '',
-    brands: [], clients: [], people: [], projects: [], contacts: [], lastEmail: null, nextFollowup: null, notes: '', recent: [], tasks: [],
+    brands: [], brandLinks: [], clients: [], people: [], projects: [], contacts: [], lastEmail: null, nextFollowup: null, notes: '', recent: [], tasks: [],
   };
   if (locked) return { ...base, title: 'Private in the Brain' };
   const { rel, seeable } = relsOf(n, w);
@@ -105,14 +105,20 @@ export function profileOf(n: BrainNode, w: Who): BrainProfile {
       country: first(ofm.based_in_country) || first(ofm.country) || clean(first(ofm.market)),
     };
   }), x => x.id).slice(0, 60);
+  // Marcas: solo fichas de tipo marca (o nombres sueltos en la ficha); nunca empaques ni presentaciones («24x250ml»).
+  const brandNodes = graph().nodes.filter(x => x.type === 'brand');
+  const PACK = /\d+\s*(ml|l|lt|oz|cl|g|kg)\b|\d+\s*x\s*\d+|\b(pack|case|caja|botella|bottle|can|lata|pet|sku)\b/i;
+  const brandLinks = uniq([
+    ...rel.filter(x => x.o.type === 'brand' && /carries|distributed|brand/i.test(x.l.relationType)).map(x => ({ name: clean(x.o.title), id: x.o.id as string | null })),
+    ...[fm.carries_brand, fm.brands_carried].flatMap(v => (Array.isArray(v) ? v : v ? [v] : [])).map(x => clean(x)).filter(Boolean)
+      .map(name => ({ name, id: brandNodes.find(b => clean(b.title).toLowerCase() === name.toLowerCase())?.id || null })),
+  ].filter(b => b.name && !PACK.test(b.name)), x => x.name.toLowerCase());
   return {
     ...base,
     country: countryEn(fm.based_in_country || n.country), city: s(fm.based_in_city, 80), address: s(fm.headquarters_address, 200), market: clean(fm.market),
     paymentTerms: s(fm.payment_terms, 120), paymentDays: daysFrom(fm.payment_terms), orderFrequency: s(fm.order_frequency, 60), incoterm: s(fm.incoterm, 120),
-    brands: uniq([
-      ...rel.filter(x => x.o.type === 'brand' && /carries|distributed|brand/i.test(x.l.relationType)).map(x => clean(x.o.title)),
-      ...[fm.carries_brand, fm.brands_carried].flatMap(v => (Array.isArray(v) ? v : v ? [v] : [])).map(x => clean(x)).filter(Boolean),
-    ], x => x.toLowerCase()),
+    brands: brandLinks.map(b => b.name),
+    brandLinks,
     clients,
     people: uniq(rel.filter(x => x.o.type === 'person' && x.l.relationType !== 'references' && seeable(x.o)).map(x => ({ id: x.o.id, name: clean(x.o.title) })), x => x.id).slice(0, 12),
     projects: uniq(rel.filter(x => x.o.type === 'project' && x.l.relationType !== 'references').map(x => clean(x.o.title)), x => x),
@@ -126,7 +132,7 @@ export function profileOf(n: BrainNode, w: Who): BrainProfile {
 
 // ---------------- mapa ----------------
 
-export interface MapPoint { id: string; name: string; kind: 'client' | 'channel'; place: string; spot: Spot | null; url: string }
+export interface MapPoint { id: string; name: string; kind: 'brand' | 'channel' | 'client'; place: string; spot: Spot | null; url: string | null; ring: boolean }
 export interface MapData { iso: string | null; country: string; home: (Spot & { label: string }) | null; zones: { name: string; spot: Spot | null }[]; points: MapPoint[] }
 
 /** El mapa liviano: el distribuidor, sus zonas y los clientes y canales enlazados en el Cerebro que tienen un lugar conocido. */
@@ -134,10 +140,17 @@ export function mapOf(d: Distributor, p: BrainProfile | null): MapData {
   const iso = countryIso(d.country) || countryIso(p?.country) || countryIso(p?.market);
   const homeSpot = locate(d.city, iso) || locate(p?.city, iso) || locate(p?.address, iso);
   const zones = (d.zones || []).map(name => ({ name, spot: locate(name, iso) }));
-  const points: MapPoint[] = (p && !p.locked ? p.clients : []).map(c => {
-    const ciso = countryIso(c.country) || iso;
-    return { id: c.id, name: c.name, kind: c.channel ? 'channel' : 'client', place: c.place, spot: locate(c.place, ciso), url: `/cerebro?node=${encodeURIComponent(c.id)}` };
-  });
+  const km = (a: Spot, b: Spot) => { const r = Math.PI / 180, x = (b.lon - a.lon) * r * Math.cos(((a.lat + b.lat) / 2) * r), y = (b.lat - a.lat) * r; return Math.hypot(x, y) * 6371; };
+  // Alrededor del distribuidor (anillos), salvo lo que está en otra ciudad conocida: eso va en su lugar.
+  const inRing = (sp: Spot | null) => !sp || !homeSpot || km(sp, homeSpot) < Math.max(40, sp.r || 0);
+  const open = !!p && !p.locked;
+  const points: MapPoint[] = [
+    ...(open ? p!.brandLinks : []).map(b => ({ id: b.id || `brand:${b.name.toLowerCase()}`, name: b.name, kind: 'brand' as const, place: '', spot: null, url: b.id ? `/cerebro?node=${encodeURIComponent(b.id)}` : null, ring: true })),
+    ...(open ? p!.clients : []).map(c => {
+      const spot = locate(c.place, countryIso(c.country) || iso);
+      return { id: c.id, name: c.name, kind: c.channel ? 'channel' as const : 'client' as const, place: c.place, spot, url: `/cerebro?node=${encodeURIComponent(c.id)}`, ring: inRing(spot) };
+    }),
+  ];
   return { iso, country: iso ? COUNTRY_NAME[iso] || d.country : d.country, home: homeSpot ? { ...homeSpot, label: d.short || d.name } : null, zones, points };
 }
 
