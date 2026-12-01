@@ -1,0 +1,195 @@
+/**
+ * Guardado del Distributor Scorecard: una carpeta propia junto al vault (en Render, el disco persistente), nunca dentro del vault.
+ *   <dir>/distributors.json · <dir>/regions.json · <dir>/books/<slug>.json (valores por mes) · <dir>/log/<slug>.jsonl (quién cambió qué)
+ * SCORECARD_DIR (ruta absoluta) la cambia. La primera vez se precargan los 10 distribuidores del scorecard original.
+ */
+import * as fs from 'fs';
+import * as path from 'path';
+import {
+  Book, Cell, Distributor, MonthRec, ORIGINAL, ORIGINAL_TOP10, ORIGINAL_YEAR, Person, Region, SMJ, ValueSource,
+  cleanNumber, cleanText, isSlug, isYm, slugify, MAX_BONUS,
+} from './scorecard';
+
+export class ScorecardError extends Error { constructor(message: string, public status = 400) { super(message); } }
+
+export function scorecardDir(): string {
+  const configured = process.env.SCORECARD_DIR;
+  if (configured) {
+    if (!path.isAbsolute(configured)) throw new ScorecardError('SCORECARD_DIR must be an absolute path.', 500);
+    return path.resolve(configured);
+  }
+  const { getPrimaryVaultPath } = require('./smjBrainService');
+  return path.join(path.dirname(path.resolve(getPrimaryVaultPath())), 'scorecard');
+}
+const file = (...p: string[]) => path.join(scorecardDir(), ...p);
+
+function writeJson(f: string, data: unknown) {
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  const tmp = `${f}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2)); fs.renameSync(tmp, f);
+}
+function readJson<T>(f: string): T | null { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }
+
+// ---------------- historial ----------------
+
+export interface LogEntry { at: string; by: string; byId: string; action: 'value' | 'cause' | 'bonus' | 'close' | 'reopen' | 'create' | 'update' | 'assign'; ym?: string; kpi?: string; from?: unknown; to?: unknown; src?: ValueSource; note?: string }
+function log(slug: string, e: Omit<LogEntry, 'at'> & { at?: string }) {
+  const f = file('log', `${slug}.jsonl`);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.appendFileSync(f, JSON.stringify({ at: new Date().toISOString(), ...e }) + '\n');
+}
+export function readLog(slug: string, limit = 60): LogEntry[] {
+  if (!isSlug(slug)) return [];
+  let raw = ''; try { raw = fs.readFileSync(file('log', `${slug}.jsonl`), 'utf8'); } catch { return []; }
+  return raw.trim().split('\n').filter(Boolean).slice(-limit).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean).reverse();
+}
+
+// ---------------- distribuidores ----------------
+
+function seedDistributors(now = new Date().toISOString()): Distributor[] {
+  return ORIGINAL_TOP10.map(s => ({
+    slug: s.slug, name: s.name, short: s.short, country: s.country, city: '', region: s.region, regionConfirmed: false,
+    owner: null, responsible: null, formula: SMJ.id, brainId: null, volume: { [String(ORIGINAL_YEAR)]: s.qty }, paymentTerms: null,
+    source: 'original', createdAt: now, createdBy: null, active: true,
+  }));
+}
+export function listDistributors(): Distributor[] {
+  const f = file('distributors.json');
+  const got = readJson<{ distributors: Distributor[] }>(f);
+  if (got?.distributors) return got.distributors;
+  const seeded = seedDistributors();
+  writeJson(f, { distributors: seeded });
+  if (!readJson(file('regions.json'))) writeJson(file('regions.json'), { regions: seedRegions() });
+  return seeded;
+}
+function saveDistributors(list: Distributor[]) { writeJson(file('distributors.json'), { distributors: list }); }
+export const getDistributor = (slug: string): Distributor | null => (isSlug(slug) ? listDistributors().find(d => d.slug === slug) || null : null);
+
+export function createDistributor(input: { name?: unknown; country?: unknown; city?: unknown; region?: unknown; brainId?: unknown }, by: Person): Distributor {
+  const name = cleanText(input.name, 120);
+  if (name.length < 2) throw new ScorecardError('Write the distributor name.');
+  const list = listDistributors();
+  if (list.some(d => d.name.toLowerCase() === name.toLowerCase())) throw new ScorecardError('That distributor already exists. Open it and assign it instead.', 409);
+  let slug = slugify(name) || `dist-${Date.now().toString(36)}`; const base = slug; let i = 2;
+  while (list.some(d => d.slug === slug)) slug = `${base}-${i++}`;
+  const d: Distributor = {
+    slug, name, short: name.split(/\s+/).slice(0, 3).join(' '), country: cleanText(input.country, 60), city: cleanText(input.city, 80),
+    region: cleanText(input.region, 60), regionConfirmed: false, owner: by, responsible: by, formula: SMJ.id,
+    brainId: cleanText(input.brainId, 120) || null, volume: {}, paymentTerms: null, source: 'created', createdAt: new Date().toISOString(), createdBy: by, active: true,
+  };
+  saveDistributors([...list, d]);
+  log(slug, { by: by.name, byId: by.id, action: 'create', to: name });
+  return d;
+}
+
+export interface DistributorPatch { name?: unknown; country?: unknown; city?: unknown; region?: unknown; paymentTerms?: unknown; volume?: { year?: unknown; qty?: unknown }; owner?: Person | null; responsible?: Person | null; active?: unknown; brainId?: unknown }
+export function updateDistributor(slug: string, patch: DistributorPatch, by: Person): Distributor {
+  const list = listDistributors();
+  const i = list.findIndex(d => d.slug === slug);
+  if (i < 0) throw new ScorecardError('Distributor not found.', 404);
+  const d = { ...list[i] };
+  const before = { ...d };
+  if (patch.name !== undefined) { const n = cleanText(patch.name, 120); if (n.length >= 2) d.name = n; }
+  if (patch.country !== undefined) d.country = cleanText(patch.country, 60);
+  if (patch.city !== undefined) d.city = cleanText(patch.city, 80);
+  if (patch.region !== undefined) { d.region = cleanText(patch.region, 60); d.regionConfirmed = listRegions().some(r => r.name === d.region && r.confirmed); }
+  if (patch.paymentTerms !== undefined) d.paymentTerms = cleanNumber(patch.paymentTerms, 0, 365);
+  if (patch.volume) {
+    const y = String(patch.volume.year || '');
+    if (!/^20\d\d$/.test(y)) throw new ScorecardError('Volume year is not valid.');
+    const q = cleanNumber(patch.volume.qty, 0, 1e9);
+    d.volume = { ...d.volume }; if (q === null) delete d.volume[y]; else d.volume[y] = q;
+  }
+  if (patch.owner !== undefined) d.owner = patch.owner;
+  if (patch.responsible !== undefined) d.responsible = patch.responsible;
+  if (patch.active !== undefined) d.active = patch.active !== false;
+  if (patch.brainId !== undefined) d.brainId = cleanText(patch.brainId, 120) || null;
+  list[i] = d; saveDistributors(list);
+  const assign = patch.owner !== undefined || patch.responsible !== undefined;
+  log(slug, { by: by.name, byId: by.id, action: assign ? 'assign' : 'update', from: assign ? { owner: before.owner?.name || null, responsible: before.responsible?.name || null } : undefined, to: assign ? { owner: d.owner?.name || null, responsible: d.responsible?.name || null } : Object.keys(patch).join(', ') });
+  return d;
+}
+
+// ---------------- regiones ----------------
+
+function seedRegions(): Region[] { return ['OECS', 'North America', 'Other Caribbean'].map(n => ({ id: slugify(n), name: n, confirmed: false })); }
+export function listRegions(): Region[] { listDistributors(); return readJson<{ regions: Region[] }>(file('regions.json'))?.regions || seedRegions(); }
+export function addRegion(name: unknown, confirmed = true): Region {
+  const n = cleanText(name, 60); if (n.length < 2) throw new ScorecardError('Write the region name.');
+  const list = listRegions();
+  const found = list.find(r => r.name.toLowerCase() === n.toLowerCase());
+  if (found) { found.confirmed = found.confirmed || confirmed; writeJson(file('regions.json'), { regions: list }); return found; }
+  const r: Region = { id: slugify(n), name: n, confirmed };
+  writeJson(file('regions.json'), { regions: [...list, r] }); return r;
+}
+
+// ---------------- valores ----------------
+
+export function getBook(slug: string): Book {
+  if (!isSlug(slug)) throw new ScorecardError('Distributor not found.', 404);
+  return readJson<Book>(file('books', `${slug}.json`)) || { slug, months: {} };
+}
+function saveBook(b: Book) { writeJson(file('books', `${b.slug}.json`), b); }
+const KNOWN_KPIS = new Set([...SMJ.kpis, ...ORIGINAL.kpis].map(k => k.id));
+const month = (b: Book, ym: string): MonthRec => (b.months[ym] = b.months[ym] || { values: {} });
+function editable(b: Book, ym: string) {
+  if (!isYm(ym)) throw new ScorecardError('Month is not valid.');
+  if (b.months[ym]?.closed) throw new ScorecardError('This month is closed. Reopen it to change it.', 409);
+}
+
+export interface ValueChange { kpi: string; v: unknown; note?: unknown }
+/** Guarda valores de un mes. v vacío borra el valor. status «pending» = lo propone el Cerebro y espera a que alguien lo acepte. */
+export function setValues(slug: string, ym: string, changes: ValueChange[], by: Person, src: ValueSource = 'manual', status: 'ok' | 'pending' = 'ok'): Book {
+  if (!getDistributor(slug)) throw new ScorecardError('Distributor not found.', 404);
+  const b = getBook(slug); editable(b, ym);
+  const m = month(b, ym); const at = new Date().toISOString(); let n = 0;
+  for (const c of changes.slice(0, 60)) {
+    if (!KNOWN_KPIS.has(c.kpi)) continue;
+    const v = cleanNumber(c.v);
+    const prev = m.values[c.kpi];
+    const note = c.note === undefined ? prev?.note : cleanText(c.note, 500) || undefined;
+    if (v === null && c.v !== null && c.v !== '' && c.v !== undefined) throw new ScorecardError(`"${String(c.v).slice(0, 20)}" is not a number.`);
+    if (v === null && !note) { if (prev) { delete m.values[c.kpi]; log(slug, { by: by.name, byId: by.id, action: 'value', ym, kpi: c.kpi, from: prev.v, to: null, src }); n++; } continue; }
+    if (prev && prev.v === v && prev.note === note && (prev.status || 'ok') === status) continue;
+    const cell: Cell = { v, src, by: by.name, at, ...(note ? { note } : {}), ...(status === 'pending' ? { status } : {}) };
+    m.values[c.kpi] = cell; n++;
+    log(slug, { by: by.name, byId: by.id, action: 'value', ym, kpi: c.kpi, from: prev?.v ?? null, to: v, src, note: note && note !== prev?.note ? note : undefined });
+  }
+  if (n) saveBook(b);
+  return b;
+}
+
+export function setCause(slug: string, ym: string, kpi: string, reason: unknown, by: Person): Book {
+  const b = getBook(slug); editable(b, ym);
+  if (!KNOWN_KPIS.has(kpi)) throw new ScorecardError('Unknown KPI.');
+  const r = cleanText(reason, 300); const m = month(b, ym); m.causes = { ...(m.causes || {}) };
+  const prev = m.causes[kpi] || null;
+  if (r) m.causes[kpi] = r; else delete m.causes[kpi];
+  saveBook(b); log(slug, { by: by.name, byId: by.id, action: 'cause', ym, kpi, from: prev, to: r || null });
+  return b;
+}
+
+export function setBonus(slug: string, ym: string, pts: unknown, reason: unknown, by: Person): Book {
+  const b = getBook(slug); editable(b, ym);
+  const p = cleanNumber(pts, -MAX_BONUS, MAX_BONUS); const r = cleanText(reason, 300);
+  const m = month(b, ym); const prev = m.bonus?.pts ?? null;
+  if (p === null || p === 0) m.bonus = null;
+  else { if (!r) throw new ScorecardError('A bonus or penalty needs a reason.'); m.bonus = { pts: p, reason: r, by: by.name, at: new Date().toISOString() }; }
+  saveBook(b); log(slug, { by: by.name, byId: by.id, action: 'bonus', ym, from: prev, to: m.bonus?.pts ?? null, note: r || undefined });
+  return b;
+}
+
+export function closeMonth(slug: string, ym: string, by: Person): Book {
+  const b = getBook(slug); editable(b, ym);
+  const m = month(b, ym);
+  if (Object.values(m.values).some(c => c.status === 'pending')) throw new ScorecardError('Accept or reject the proposed values before closing the month.', 409);
+  m.closed = { by: by.name, at: new Date().toISOString(), formula: `${SMJ.id}@${SMJ.version}` };
+  saveBook(b); log(slug, { by: by.name, byId: by.id, action: 'close', ym });
+  return b;
+}
+export function reopenMonth(slug: string, ym: string, by: Person): Book {
+  const b = getBook(slug);
+  if (!b.months[ym]?.closed) return b;
+  b.months[ym].closed = null; saveBook(b); log(slug, { by: by.name, byId: by.id, action: 'reopen', ym });
+  return b;
+}
