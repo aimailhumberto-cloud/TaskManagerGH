@@ -13,7 +13,7 @@ type View = 'company' | 'team' | 'portfolio';
 type Tab = 'overview' | 'score' | 'followup';
 type Me = { id: string; name: string; canWrite: boolean; manager: boolean; lead?: boolean };
 type Summary = { score: number | null; grade: Grade | null; scored: number; total: number };
-type Row = { slug: string; name: string; short: string; country: string; city: string; region: string; regionConfirmed: boolean; owner: Person | null; responsible: Person | null; source: string; volume: number; linked: boolean; score: number | null; grade: Grade | null; delta: number | null; filled: number; total: number; pending: number; closed: boolean };
+type Row = { slug: string; name: string; short: string; country: string; city: string; region: string; regionConfirmed: boolean; owner: Person | null; responsible: Person | null; source: string; volume: number; linked: boolean; score: number | null; grade: Grade | null; delta: number | null; filled: number; total: number; pending: number; closed: boolean; orig?: { score: number; grade: Grade | null } | null };
 type FromBrain = { id: string; name: string; country: string; city: string; paymentDays: number | null };
 type HomeData = { me: Me; ym: string; view: View; rows: Row[]; summary: Summary; company: Summary; unassigned: number; mine: number; regions: Region[]; people: Person[]; fromBrain: FromBrain[] };
 type BrainProfile = {
@@ -186,7 +186,7 @@ function HomePage({ view, setView, ym, setYm, open, openStructure, L, locale }: 
                   <td className="px-2 py-3 text-slate-700">{r.owner?.name || <span className="text-amber-700">{L('Por asignar', 'Unassigned')}</span>}</td>
                   <td className="px-2 py-3 text-right tabular-nums text-slate-800">{r.volume ? num(r.volume, locale) : '–'}</td>
                   <td className="px-2 py-3"><div className="h-2 rounded bg-[#c9d8f2]" style={{ width: `${Math.round((r.volume / maxVol) * 100)}%` }} /></td>
-                  <td className="px-2 py-3 text-center"><div className="flex items-center justify-center gap-2"><Badge g={r.grade} /><span className="w-10 text-left tabular-nums text-slate-700">{fmt(r.score)}</span></div></td>
+                  <td className="px-2 py-3 text-center"><div className="flex items-center justify-center gap-2"><Badge g={r.grade} /><span className="w-10 text-left tabular-nums text-slate-700">{fmt(r.score)}</span></div>{r.orig && <p className="mt-0.5 whitespace-nowrap text-[11px] text-slate-500" title={L('Nota con la fórmula del scorecard original', 'Grade with the original scorecard formula')}>{L('Original', 'Original')} {fmt(r.orig.score)} · {r.orig.grade}</p>}</td>
                   <td className="whitespace-nowrap px-2 py-3 text-right tabular-nums"><Delta d={r.delta} /></td>
                   <td className="px-4 py-3 text-right tabular-nums text-slate-500">{r.filled}/{r.total}{r.pending > 0 && <span className="ml-1"><Chip tone="amber">{r.pending}</Chip></span>}{r.closed && <span className="ml-1 text-emerald-700">✓</span>}</td>
                 </tr>
@@ -882,7 +882,9 @@ function DistributorMap({ data, post, busy, L }: { data: DistData; post: Post; b
   const dots: Dot[] = [];
   plan.forEach((ring, i) => {
     const r = ringR(i), n = ring.items.length, turn = i * 0.5;
-    ring.items.forEach((p, j) => { const a = -Math.PI / 2 + turn + (2 * Math.PI * j) / n; dots.push({ ...p, x: hx0 + r * Math.cos(a), y: hy0 + r * Math.sin(a), a, ringIndex: i, label: n <= 14 }); });
+    // Nada justo arriba ni abajo del distribuidor (ahí va su nombre).
+    const a0 = n === 1 ? 0 : -Math.PI / 2 + Math.PI / n;
+    ring.items.forEach((p, j) => { const a = a0 + turn + (2 * Math.PI * j) / n; dots.push({ ...p, x: hx0 + r * Math.cos(a), y: hy0 + r * Math.sin(a), a, ringIndex: i, label: n <= 14 }); });
   });
   for (const p of away) dots.push({ ...p, x: px(p.spot!.lon), y: py(p.spot!.lat), a: 0, ringIndex: -1, label: true });
   const picked = dots.find(d => d.id === sel) || null;
@@ -899,7 +901,10 @@ function DistributorMap({ data, post, busy, L }: { data: DistData; post: Post; b
         {plan.map((ring, i) => <circle key={`ring${i}`} cx={hx0} cy={hy0} r={ringR(i)} fill="none" stroke={COLOR[ring.kind]} strokeOpacity="0.35" strokeDasharray="2 4" pointerEvents="none" />)}
         {dots.filter(d => d.ringIndex < 0).map(d => <line key={`l${d.id}`} x1={hx0} y1={hy0} x2={d.x} y2={d.y} stroke={COLOR[d.kind]} strokeOpacity="0.5" strokeWidth="1.2" strokeDasharray="5 4" pointerEvents="none" />)}
         {dots.map(d => {
-          const right = d.ringIndex < 0 ? true : Math.cos(d.a) >= -0.2, below = d.ringIndex >= 0 && Math.sin(d.a) > 0.6;
+          // Etiqueta al lado de afuera del anillo; si no cabe en el borde (celular), se da vuelta.
+          const tw = short(d.name).length * 6 + 12;
+          let right = d.ringIndex < 0 ? true : Math.cos(d.a) >= -0.2; const below = d.ringIndex >= 0 && Math.sin(d.a) > 0.6;
+          if (right && d.x + tw > W) right = false; else if (!right && d.x - tw < 0) right = true;
           return (
             <g key={d.id} role="button" tabIndex={0} aria-label={`${kindName(d.kind)}: ${d.name}`} className="cursor-pointer outline-none" onClick={e => { e.stopPropagation(); setSel(d.id === sel ? null : d.id); }} onKeyDown={e => { if (e.key === 'Enter') setSel(d.id); }}>
               <circle cx={d.x} cy={d.y} r="13" fill="transparent" />
@@ -909,7 +914,7 @@ function DistributorMap({ data, post, busy, L }: { data: DistData; post: Post; b
             </g>
           );
         })}
-        <g pointerEvents="none"><circle cx={hx0} cy={hy0} r="10" fill="#0a3fbf" stroke="#fff" strokeWidth="3" /><text x={hx0} y={hy0 - 16} textAnchor="middle" fontSize="12.5" fontWeight="700" fill="#0b1f4d" paintOrder="stroke" stroke="#eaf2fb" strokeWidth="3.5">{home.label}</text></g>
+        <g pointerEvents="none"><circle cx={hx0} cy={hy0} r="10" fill="#0a3fbf" stroke="#fff" strokeWidth="3" /><text x={hx0} y={hy0 + 26} textAnchor="middle" fontSize="12.5" fontWeight="700" fill="#0b1f4d" paintOrder="stroke" stroke="#eaf2fb" strokeWidth="3.5">{home.label}</text></g>
       </svg></div>
       {picked && (
         <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-[#dbe4f3] bg-[#f7f9fe] px-3 py-2 text-sm">

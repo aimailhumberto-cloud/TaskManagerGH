@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { sameRequestOrigin } from '@/lib/auth';
 import {
-  Distributor, SMJ, ValueSource, Who, addMonths, canEditDistributor, canSeeCompany, isActive, isMine, isSlug, isYm, scoreMonth, trend, weighted, ymOf,
+  Distributor, ORIGINAL, SMJ, ValueSource, Who, addMonths, canEditDistributor, canSeeCompany, hasOriginalValues, isActive, isMine, isSlug, isYm, scoreMonth, trend, weighted, ymOf,
 } from '@/lib/scorecard';
 import {
   ScorecardError, acceptPending, addPlan, addRegion, closeMonth, createDistributor, deleteRegion, getBook, getDistributor, listDistributors, listRegions, readLog, rejectPending, reopenMonth,
@@ -48,7 +48,9 @@ function row(d: Distributor, ym: string) {
   const book = getBook(d.slug);
   const ms = scoreMonth(book, ym, SMJ, d);
   const tr = trend(book, ym, SMJ, d);
+  const om = hasOriginalValues(book, ym) ? scoreMonth(book, ym, ORIGINAL, d) : null;
   return {
+    orig: om && om.score !== null ? { score: om.score, grade: om.grade } : null,
     slug: d.slug, name: d.name, short: d.short, country: d.country, city: d.city, region: d.region, regionConfirmed: d.regionConfirmed,
     owner: d.owner, responsible: d.responsible, source: d.source, volume: vol(d, ym), linked: !!d.brainId,
     score: ms.score, grade: ms.grade, delta: tr.delta, filled: ms.filled, total: ms.total, pending: ms.pendingCount, closed: ms.closed,
