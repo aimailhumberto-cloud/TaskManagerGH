@@ -153,7 +153,9 @@ export interface MonthRec {
   bonus?: { pts: number; reason: string; by: string; at: string } | null;
   closed?: { by: string; at: string; formula: string } | null;
 }
-export interface Book { slug: string; months: Record<string, MonthRec> }
+/** Un punto del plan de acción: sale como tarea en Tasks (colgada de la ficha del distribuidor). */
+export interface PlanItem { id: string; ym: string; text: string; due: string | null; taskId: string | null; by: string; at: string }
+export interface Book { slug: string; months: Record<string, MonthRec>; plan?: PlanItem[] }
 export interface Region { id: string; name: string; confirmed: boolean }
 
 // ---------------- meses ----------------

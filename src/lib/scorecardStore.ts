@@ -6,8 +6,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
-  Book, Cell, Distributor, MonthRec, ORIGINAL, ORIGINAL_TOP10, ORIGINAL_YEAR, Person, Region, SMJ, ValueSource,
-  cleanNumber, cleanText, isSlug, isYm, slugify, MAX_BONUS,
+  Book, Cell, Distributor, Grade, MonthRec, ORIGINAL, ORIGINAL_TOP10, ORIGINAL_YEAR, Person, PlanItem, Region, SMJ, ValueSource, Who,
+  addMonths, cleanNumber, cleanText, isActive, isMine, isSlug, isYm, prevActive, scoreMonth, slugify, ymOf, MAX_BONUS,
 } from './scorecard';
 
 export class ScorecardError extends Error { constructor(message: string, public status = 400) { super(message); } }
@@ -32,7 +32,7 @@ function readJson<T>(f: string): T | null { try { return JSON.parse(fs.readFileS
 
 // ---------------- historial ----------------
 
-export interface LogEntry { at: string; by: string; byId: string; action: 'value' | 'cause' | 'bonus' | 'close' | 'reopen' | 'create' | 'update' | 'assign'; ym?: string; kpi?: string; from?: unknown; to?: unknown; src?: ValueSource; note?: string }
+export interface LogEntry { at: string; by: string; byId: string; action: 'value' | 'cause' | 'bonus' | 'close' | 'reopen' | 'create' | 'update' | 'assign' | 'plan' | 'link'; ym?: string; kpi?: string; from?: unknown; to?: unknown; src?: ValueSource; note?: string }
 function log(slug: string, e: Omit<LogEntry, 'at'> & { at?: string }) {
   const f = file('log', `${slug}.jsonl`);
   fs.mkdirSync(path.dirname(f), { recursive: true });
@@ -192,4 +192,40 @@ export function reopenMonth(slug: string, ym: string, by: Person): Book {
   if (!b.months[ym]?.closed) return b;
   b.months[ym].closed = null; saveBook(b); log(slug, { by: by.name, byId: by.id, action: 'reopen', ym });
   return b;
+}
+
+// ---------------- plan de acción ----------------
+
+export function addPlan(slug: string, ym: string, text: unknown, due: unknown, taskId: string | null, by: Person): Book {
+  if (!getDistributor(slug)) throw new ScorecardError('Distributor not found.', 404);
+  if (!isYm(ym)) throw new ScorecardError('Month is not valid.');
+  const t = cleanText(text, 240); if (t.length < 3) throw new ScorecardError('Write the action.');
+  const d = cleanText(due, 10); const dueOk = /^20\d\d-\d\d-\d\d$/.test(d) ? d : null;
+  const b = getBook(slug);
+  const item: PlanItem = { id: `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, ym, text: t, due: dueOk, taskId, by: by.name, at: new Date().toISOString() };
+  b.plan = [...(b.plan || []), item].slice(-200);
+  saveBook(b); log(slug, { by: by.name, byId: by.id, action: 'plan', ym, to: t, note: taskId ? `task ${taskId}` : undefined });
+  return b;
+}
+
+// ---------------- avisos para el tablero de inicio ----------------
+
+export interface ScorecardAlerts { month: string; toScore: number; toClose: number; toAccept: number; drops: { slug: string; name: string; from: Grade; to: Grade }[] }
+/** Lo que espera a esta persona en SUS distribuidores: el mes pasado sin calificar o sin cerrar, valores por aceptar y caídas de letra. */
+export function alertsFor(w: Who, now = new Date()): ScorecardAlerts {
+  const month = addMonths(ymOf(now), -1);
+  const out: ScorecardAlerts = { month, toScore: 0, toClose: 0, toAccept: 0, drops: [] };
+  for (const d of listDistributors().filter(x => x.active && isMine(w, x))) {
+    const b = getBook(d.slug);
+    if (!isActive(b, month)) out.toScore++;
+    else if (!b.months[month]?.closed) out.toClose++;
+    for (const m of [month, ymOf(now)]) out.toAccept += Object.values(b.months[m]?.values || {}).filter(c => c.status === 'pending').length;
+    const last = isActive(b, ymOf(now)) ? ymOf(now) : month;
+    const p = prevActive(b, last);
+    if (isActive(b, last) && p) {
+      const a = scoreMonth(b, last, SMJ, d).grade, z = scoreMonth(b, p, SMJ, d).grade;
+      if (a && z && 'ABCDF'.indexOf(a) > 'ABCDF'.indexOf(z)) out.drops.push({ slug: d.slug, name: d.short || d.name, from: z, to: a });
+    }
+  }
+  return out;
 }

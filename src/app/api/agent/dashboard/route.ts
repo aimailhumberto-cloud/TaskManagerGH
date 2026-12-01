@@ -16,6 +16,8 @@ import { listKpis, loadPrefs, savePrefs } from '@/lib/kpis';
 import { computeGrowth, recordGrowth } from '@/lib/brainGrowth';
 import { addDays, dayLoads, listEvents, mergedAgenda } from '@/lib/agenda';
 import { tr } from '@/lib/reqLang';
+import { alertsFor } from '@/lib/scorecardStore';
+import { MANAGER_ROLES } from '@/lib/localAccounts';
 export const dynamic = 'force-dynamic';
 
 /** Todo lo que necesita el tablero inicial, del cerebro de quien entra. Solo lectura. */
@@ -88,10 +90,12 @@ async function _GET(req: NextRequest) {
   const growth = computeGrowth(ctx.vaultPath, nodes, g.links.length, dateStr);
   // El Cerebro en el tablero: qué pasó anoche, dónde hubo movimiento y qué espera a una persona. Solo lectura.
   const cerebro = (() => { try { const j = readJournal(ctx.vaultPath, { limit: 5000 }); const mv = (days: number) => movedNotes(j, nodes as any, ctx.vaultPath, addDays(dateStr, -(days - 1))); return { night: nightCard(latestNight(ctx.vaultPath)), moved: { '7': mv(7), '30': mv(30), '90': mv(90) }, attention: attention(listRequests(ctx.vaultPath)) }; } catch { return { night: null, moved: { '7': [], '30': [], '90': [] }, attention: { porAprobar: 0, preguntas: 0, masViejoDias: null } }; } })();
+  // Scorecard: lo que espera en SUS distribuidores (mes pasado sin calificar o sin cerrar, por aceptar, caídas de letra). Solo lectura.
+  const scorecard = (() => { try { return me ? alertsFor({ id: me.id, name: me.name, role, canWrite: role !== 'Solo lectura', manager: MANAGER_ROLES.includes(role), top: TOP_ROLES.includes(role), teams: me.teams || [] }) : null; } catch { return null; } })();
   const viewingOther = ctx.brainId !== own;
   const viewingName = ctx.brainId === COMPANY_BRAIN_ID ? 'la compañía' : ctx.brainId === PRIMARY_BRAIN_ID ? 'HB' : getAccount(ctx.brainId)?.name || ctx.brainId;
   return NextResponse.json({
-    ok: true, today: dateStr,
+    ok: true, today: dateStr, scorecard,
     nav: { tasks: open.filter(x => x.isOverdue || x.isToday).length, meetings: merged.filter(o => o.date === dateStr && (o.layer === 'reuniones' || o.layer === 'viajes')).length, notes: nodes.length },
     me: { name: me?.name || 'HB', role, isPrimary: own === PRIMARY_BRAIN_ID, canManage: canManageUsers(role), isTop: TOP_ROLES.includes(role) },
     brain: { id: ctx.brainId, viewingOther, viewingName, readOnly: !!ctx.readOnly, isEmpty: nodes.length <= 1 && open.length === 0 },

@@ -13,10 +13,20 @@ type View = 'company' | 'team' | 'portfolio';
 type Tab = 'overview' | 'score' | 'followup';
 type Me = { id: string; name: string; canWrite: boolean; manager: boolean };
 type Summary = { score: number | null; grade: Grade | null; scored: number; total: number };
-type Row = { slug: string; name: string; short: string; country: string; city: string; region: string; regionConfirmed: boolean; owner: Person | null; responsible: Person | null; source: string; volume: number; score: number | null; grade: Grade | null; delta: number | null; filled: number; total: number; pending: number; closed: boolean };
-type HomeData = { me: Me; ym: string; view: View; rows: Row[]; summary: Summary; company: Summary; unassigned: number; mine: number; regions: Region[]; people: Person[] };
+type Row = { slug: string; name: string; short: string; country: string; city: string; region: string; regionConfirmed: boolean; owner: Person | null; responsible: Person | null; source: string; volume: number; linked: boolean; score: number | null; grade: Grade | null; delta: number | null; filled: number; total: number; pending: number; closed: boolean };
+type FromBrain = { id: string; name: string; country: string; city: string; paymentDays: number | null };
+type HomeData = { me: Me; ym: string; view: View; rows: Row[]; summary: Summary; company: Summary; unassigned: number; mine: number; regions: Region[]; people: Person[]; fromBrain: FromBrain[] };
+type BrainProfile = {
+  id: string; title: string; locked: boolean; openUrl: string; country: string; city: string; address: string; market: string;
+  paymentTerms: string; paymentDays: number | null; orderFrequency: string; incoterm: string;
+  brands: string[]; clients: { id: string; name: string; type: string }[]; people: { id: string; name: string }[]; projects: string[];
+  contacts: { name: string; email?: string; phone?: string }[];
+  lastEmail: { subject: string; date: string; from: string } | null; nextFollowup: { date: string; action: string } | null;
+  notes: string; recent: { date: string; summary: string }[]; photos: string[]; tasks: { id: string; title: string; dueDate: string | null; done: boolean }[];
+};
 type LogEntry = { at: string; by: string; action: string; ym?: string; kpi?: string; from?: unknown; to?: unknown; src?: string; note?: string };
-type DistData = { me: Me; ym: string; distributor: Distributor; book: Book; log: LogEntry[]; canEdit: boolean; rank: number | null; ranked: number; share: number | null; company: Summary; regions: Region[]; people: Person[] };
+type DistData = { me: Me; ym: string; distributor: Distributor; book: Book; log: LogEntry[]; canEdit: boolean; rank: number | null; ranked: number; share: number | null; company: Summary; regions: Region[]; people: Person[]; profile: BrainProfile | null; brainOptions: FromBrain[]; planDone: Record<string, boolean> };
+type Post = (b: Record<string, unknown>, ok?: string) => Promise<any>;
 
 const card = 'rounded-2xl border border-[#dbe4f3] bg-white p-4 shadow-[0_12px_28px_-18px_rgba(11,31,77,0.22)]';
 const btn = 'rounded-xl bg-[#0a3fbf] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#08318f] disabled:opacity-50';
@@ -124,7 +134,7 @@ function HomePage({ view, setView, ym, setYm, open, L, locale }: { view: View | 
         </div>
       </div>
 
-      {adding && <NewDistributor regions={data.regions} L={L} onDone={s => { setAdding(false); open(s); }} onCancel={() => setAdding(false)} />}
+      {adding && <NewDistributor regions={data.regions} fromBrain={data.fromBrain || []} L={L} onDone={s => { setAdding(false); open(s); }} onCancel={() => setAdding(false)} />}
 
       <div className="grid gap-3 sm:grid-cols-3">
         <div className={card}>
@@ -160,7 +170,7 @@ function HomePage({ view, setView, ym, setYm, open, L, locale }: { view: View | 
               {data.rows.map((r, i) => (
                 <tr key={r.slug} tabIndex={0} onClick={() => open(r.slug)} onKeyDown={e => { if (e.key === 'Enter') open(r.slug); }} className="cursor-pointer border-b border-[#eef2f9] hover:bg-[#f7f9fe]">
                   <td className="px-4 py-3 text-slate-500">{r.volume ? i + 1 : ''}</td>
-                  <td className="px-2 py-3"><p className="font-semibold text-slate-900">{r.name}</p><p className="text-xs text-slate-500">{[r.city, r.country].filter(Boolean).join(', ')}</p></td>
+                  <td className="px-2 py-3"><p className="font-semibold text-slate-900">{r.name}{r.linked && <span className="ml-1.5 align-middle"><Chip tone="slate">Brain</Chip></span>}</p><p className="text-xs text-slate-500">{[r.city, r.country].filter(Boolean).join(', ')}</p></td>
                   <td className="px-2 py-3 text-slate-700"><p>{r.region || '–'}</p>{r.region && !r.regionConfirmed && <p className="text-[11px] text-amber-700">{L('por confirmar', 'to confirm')}</p>}</td>
                   <td className="px-2 py-3 text-slate-700">{r.owner?.name || <span className="text-amber-700">{L('Por asignar', 'Unassigned')}</span>}</td>
                   <td className="px-2 py-3 text-right tabular-nums text-slate-800">{r.volume ? num(r.volume, locale) : '–'}</td>
@@ -179,8 +189,8 @@ function HomePage({ view, setView, ym, setYm, open, L, locale }: { view: View | 
   );
 }
 
-function NewDistributor({ regions, L, onDone, onCancel }: { regions: Region[]; L: (es: string, en: string) => string; onDone: (slug: string) => void; onCancel: () => void }) {
-  const [f, setF] = useState({ name: '', country: '', city: '', region: '' });
+function NewDistributor({ regions, fromBrain, L, onDone, onCancel }: { regions: Region[]; fromBrain: FromBrain[]; L: (es: string, en: string) => string; onDone: (slug: string) => void; onCancel: () => void }) {
+  const [f, setF] = useState({ name: '', country: '', city: '', region: '', brainId: '' });
   const [busy, setBusy] = useState(false); const [err, setErr] = useState('');
   async function submit(e: React.FormEvent) {
     e.preventDefault(); setBusy(true); setErr('');
@@ -191,6 +201,15 @@ function NewDistributor({ regions, L, onDone, onCancel }: { regions: Region[]; L
   }
   return (
     <form onSubmit={submit} className={`${card} grid gap-3 sm:grid-cols-4`}>
+      {fromBrain.length > 0 && (
+        <div className="sm:col-span-4"><label className={lbl} htmlFor="nd-brain">{L('Desde su ficha del Cerebro', 'From its Brain profile')}</label>
+          <select id="nd-brain" className={input} value={f.brainId} onChange={e => { const b = fromBrain.find(x => x.id === e.target.value); setF(b ? { ...f, brainId: b.id, name: b.name, country: b.country, city: b.city } : { ...f, brainId: '' }); }}>
+            <option value="">{L('— Ninguna: lo escribo yo —', '— None: I will type it —')}</option>
+            {fromBrain.map(b => <option key={b.id} value={b.id}>{b.name}{b.country ? ` · ${b.country}` : ''}</option>)}
+          </select>
+          <p className="mt-1 text-xs text-slate-500">{L('Trae nombre, país, ciudad y plazo de pago, y queda enlazado a la ficha.', 'Brings name, country, city and payment terms, and stays linked to the profile.')}</p>
+        </div>
+      )}
       <div className="sm:col-span-2"><label className={lbl} htmlFor="nd-name">{L('Nombre', 'Name')}</label><input id="nd-name" className={input} value={f.name} onChange={e => setF({ ...f, name: e.target.value })} placeholder="MEDIMEX" required /></div>
       <div><label className={lbl} htmlFor="nd-country">{L('País', 'Country')}</label><input id="nd-country" className={input} value={f.country} onChange={e => setF({ ...f, country: e.target.value })} placeholder="Panama" /></div>
       <div><label className={lbl} htmlFor="nd-city">{L('Ciudad', 'City')}</label><input id="nd-city" className={input} value={f.city} onChange={e => setF({ ...f, city: e.target.value })} /></div>
@@ -231,9 +250,10 @@ function DistributorPage({ slug, ym, setYm, tab, setTab, back, L, locale }: { sl
     setBusy(true); setMsg(null);
     const r = await fetch('/api/scorecard', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ d: slug, ym, ...body }) });
     const d = await r.json().catch(() => ({})); setBusy(false);
-    if (!r.ok) { setMsg({ ok: false, text: d.error || L('No se pudo guardar.', 'Could not save.') }); return false; }
-    if (ok) setMsg({ ok: true, text: ok });
-    await load(); return true;
+    if (!r.ok) { setMsg({ ok: false, text: d.error || L('No se pudo guardar.', 'Could not save.') }); return null; }
+    if (d.fiche) setMsg({ ok: !!d.fiche.ok || d.fiche.why === 'not-linked', text: d.fiche.ok ? L('Mes cerrado. La nota pasó a la ficha del distribuidor en el Cerebro.', 'Month closed. The grade went to the distributor profile in the Brain.') : d.fiche.why === 'not-linked' ? L('Mes cerrado. Este distribuidor no tiene ficha en el Cerebro: la nota queda aquí.', 'Month closed. This distributor has no Brain profile: the grade stays here.') : L('Mes cerrado, pero no se pudo escribir en la ficha del Cerebro.', 'Month closed, but the Brain profile could not be updated.') });
+    else if (ok) setMsg({ ok: true, text: ok });
+    await load(); return d;
   }, [slug, ym, L, load]);
 
   // El libro con lo que se está escribiendo, para ver la nota cambiar al teclear.
@@ -284,9 +304,9 @@ function DistributorPage({ slug, ym, setYm, tab, setTab, back, L, locale }: { sl
       </div>
       {msg && <p className={`text-sm ${msg.ok ? 'text-emerald-700' : 'text-rose-700'}`}>{msg.text}</p>}
 
-      {tab === 'overview' && <Overview data={data} ms={saved} L={L} locale={locale} />}
+      {tab === 'overview' && <Overview data={data} ms={saved} post={post} busy={busy} L={L} locale={locale} />}
       {tab === 'score' && <ScoreTab data={data} ms={ms} edits={edits} setEdits={setEdits} post={post} busy={busy} L={L} locale={locale} />}
-      {tab === 'followup' && <FollowUp data={data} L={L} locale={locale} />}
+      {tab === 'followup' && <FollowUp data={data} post={post} busy={busy} L={L} locale={locale} />}
 
       {tab === 'score' && data.canEdit && (
         <div className="fixed inset-x-0 bottom-16 z-30 border-t border-[#dbe4f3] bg-white/95 px-4 py-3 backdrop-blur lg:bottom-0 lg:left-64" style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
@@ -325,7 +345,7 @@ function Assign({ data, post, L }: { data: DistData; post: (b: Record<string, un
 
 /* ---------------- Overview ---------------- */
 
-function Overview({ data, ms, L, locale }: { data: DistData; ms: MonthScore; L: (es: string, en: string) => string; locale: string }) {
+function Overview({ data, ms, post, busy, L, locale }: { data: DistData; ms: MonthScore; post: Post; busy: boolean; L: (es: string, en: string) => string; locale: string }) {
   const d = data.distributor; const year = data.ym.slice(0, 4);
   const p = prevActive(data.book, data.ym);
   const mv = p ? movers(ms, scoreMonth(data.book, p, SMJ, d)) : [];
@@ -339,6 +359,7 @@ function Overview({ data, ms, L, locale }: { data: DistData; ms: MonthScore; L: 
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-4">{tiles.map(([k, v]) => <div key={k} className={card}><p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{k}</p><p className="mt-2 text-xl font-bold text-slate-900">{v}</p></div>)}</div>
+      <BrainCard data={data} post={post} busy={busy} L={L} locale={locale} />
       {!ms.active && <div className={`${card} text-sm text-slate-600`}>{L('Este mes todavía no tiene valores. Ve a Score para cargarlos.', 'This month has no values yet. Go to Score to enter them.')}</div>}
       <div className="grid gap-4 lg:grid-cols-2">
         <div className={card}>
@@ -391,6 +412,106 @@ function TrendChart({ book, d, year, locale }: { book: Book; d: Distributor; yea
       {pts.map(p => <g key={p.m}><circle cx={x(p.i)} cy={y(p.s)} r="4" fill="#fff" stroke="#0a3fbf" strokeWidth="2" /><text x={x(p.i)} y={y(p.s) - 9} textAnchor="middle" fontSize="10.5" fontWeight="700" fill="#0b1f4d">{fmt(p.s)}</text></g>)}
       {!pts.length && <text x={W / 2} y={H / 2} textAnchor="middle" fontSize="12" fill="#7a8aa3">–</text>}
     </svg>
+  );
+}
+
+/* ---------------- Ficha del Cerebro ---------------- */
+
+function BrainCard({ data, post, busy, L, locale }: { data: DistData; post: Post; busy: boolean; L: (es: string, en: string) => string; locale: string }) {
+  const p = data.profile; const [pick, setPick] = useState('');
+  const h = <h3 className="text-sm font-semibold text-slate-900">{L('Ficha en el Cerebro', 'Brain profile')}</h3>;
+  if (!p) return (
+    <div className={card}>
+      {h}
+      <p className="mt-1 text-sm text-slate-600">{L('Este distribuidor todavía no está enlazado a una ficha del Cerebro. Al enlazarlo se ven aquí sus marcas, clientes, contactos y seguimiento, y la nota de cada mes cerrado pasa a su ficha.', 'This distributor is not linked to a Brain profile yet. Once linked, its brands, clients, contacts and follow-up show here, and each closed month’s grade goes to its profile.')}</p>
+      {data.canEdit && data.brainOptions.length > 0 && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          <select className="rounded-xl border border-[#dbe4f3] bg-white px-3 py-2 text-sm" value={pick} onChange={e => setPick(e.target.value)} aria-label="Brain profile">
+            <option value="">{L('Elige su ficha', 'Pick its profile')}</option>
+            {data.brainOptions.map(b => <option key={b.id} value={b.id}>{b.name}{b.country ? ` · ${b.country}` : ''}</option>)}
+          </select>
+          <button type="button" className={ghost} disabled={!pick || busy} onClick={() => post({ action: 'link', brainId: pick }, L('Enlazado a su ficha.', 'Linked to its profile.'))}>{L('Enlazar', 'Link')}</button>
+        </div>
+      )}
+    </div>
+  );
+  if (p.locked) return <div className={card}>{h}<p className="mt-1 text-sm text-slate-600">🔒 {L('Su ficha en el Cerebro es privada.', 'Its Brain profile is private.')}</p></div>;
+  const openTasks = p.tasks.filter(t => !t.done);
+  const Sec = ({ title, children }: { title: string; children: React.ReactNode }) => <div className="min-w-0"><p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">{title}</p><div className="space-y-1 text-sm text-slate-800">{children}</div></div>;
+  const date = (d: string) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString(locale, { day: 'numeric', month: 'short' }) : '');
+  return (
+    <div className={card}>
+      <div className="mb-3 flex flex-wrap items-baseline gap-2">{h}<span className="text-xs text-slate-500">{p.title}</span><a href={p.openUrl} className="ml-auto text-sm font-semibold text-[#0a3fbf]">{L('Abrir en el Cerebro', 'Open in the Brain')} →</a></div>
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Sec title={L('Quién es', 'Who they are')}>
+          <p>{[p.city, p.country].filter(Boolean).join(', ') || '–'}</p>
+          {p.address && <p className="text-xs text-slate-500">{p.address}</p>}
+          {p.market && <p className="text-xs text-slate-600">{L('Mercado', 'Market')}: {p.market}</p>}
+          {p.paymentTerms && <p className="text-xs text-slate-600">{L('Pago', 'Payment')}: {p.paymentTerms}</p>}
+          {p.orderFrequency && <p className="text-xs text-slate-600">{L('Pedidos', 'Orders')}: {p.orderFrequency}</p>}
+          {p.incoterm && <p className="text-xs text-slate-600">Incoterm: {p.incoterm}</p>}
+        </Sec>
+        <Sec title={L('Qué carga y a quién vende', 'What they carry and who they sell to')}>
+          <div className="flex flex-wrap gap-1">{p.brands.length ? p.brands.map(b => <Chip key={b}>{b}</Chip>) : <span className="text-slate-500">{L('Sin marcas en la ficha', 'No brands in the profile')}</span>}</div>
+          {p.clients.length > 0 && <p className="text-xs text-slate-600">{L('Clientes y canales', 'Clients and channels')} ({p.clients.length}): {p.clients.slice(0, 8).map(c => c.name).join(', ')}{p.clients.length > 8 ? '…' : ''}</p>}
+          {p.projects.length > 0 && <p className="text-xs text-slate-600">{L('Proyectos', 'Projects')}: {p.projects.join(', ')}</p>}
+        </Sec>
+        <Sec title={L('Gente y seguimiento', 'People and follow-up')}>
+          {p.contacts.map(c => <p key={c.name}><b>{c.name}</b>{c.email && <span className="select-all text-xs text-slate-600"> · {c.email}</span>}{c.phone && <span className="select-all text-xs text-slate-600"> · {c.phone}</span>}</p>)}
+          {p.people.length > 0 && <p className="text-xs text-slate-600">{L('Con quién coordina', 'Works with')}: {p.people.map(x => x.name).join(', ')}</p>}
+          {p.lastEmail && <p className="text-xs text-slate-600">{L('Último correo', 'Last email')} {date(p.lastEmail.date)}: {p.lastEmail.subject}</p>}
+          {p.nextFollowup && <p className="text-xs font-semibold text-[#0a3fbf]">{L('Próximo seguimiento', 'Next follow-up')} {date(p.nextFollowup.date)}: {p.nextFollowup.action}</p>}
+        </Sec>
+      </div>
+      {p.notes && <p className="mt-3 line-clamp-3 text-sm text-slate-600">{p.notes}</p>}
+      {(p.recent.length > 0 || openTasks.length > 0) && (
+        <div className="mt-3 grid gap-4 sm:grid-cols-2">
+          {p.recent.length > 0 && <Sec title={L('Lo último', 'Latest')}>{p.recent.map((r, i) => <p key={i} className="text-xs text-slate-700"><span className="text-slate-500">{date(r.date)}</span> · {r.summary}</p>)}</Sec>}
+          {openTasks.length > 0 && <Sec title={L('Tareas abiertas', 'Open tasks')}>{openTasks.slice(0, 5).map(t => <p key={t.id} className="text-xs text-slate-700">○ {t.title}{t.dueDate && <span className="text-slate-500"> · {date(t.dueDate)}</span>}</p>)}<a href="/tasks" className="text-xs font-semibold text-[#0a3fbf]">{L('Ver en Tasks', 'See in Tasks')} →</a></Sec>}
+        </div>
+      )}
+      {p.photos.length > 0 && (
+        <div className="mt-3 flex gap-2 overflow-x-auto">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          {p.photos.map(src => <img key={src} src={src} alt="" loading="lazy" className="h-16 w-auto rounded-lg border border-[#dbe4f3] bg-white object-contain" />)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------- Plan de acción ---------------- */
+
+function ActionPlan({ data, post, busy, L, locale }: { data: DistData; post: Post; busy: boolean; L: (es: string, en: string) => string; locale: string }) {
+  const [text, setText] = useState(''); const [due, setDue] = useState('');
+  const items = (data.book.plan || []).slice().reverse();
+  return (
+    <div className={card}>
+      <h3 className="text-sm font-semibold text-slate-900">{L('Plan de acción', 'Action plan')} <span className="font-normal text-slate-500">· {L('cada punto es una tarea en Tasks', 'each item is a task in Tasks')}{data.distributor.brainId ? L(', colgada de su ficha', ', attached to its profile') : ''}</span></h3>
+      {data.canEdit && (
+        <form className="mt-3 flex flex-wrap gap-2" onSubmit={async e => { e.preventDefault(); if (await post({ action: 'plan', text, due }, L('Agregado a Tasks.', 'Added to Tasks.'))) { setText(''); setDue(''); } }}>
+          <input className={`${input} min-w-[220px] flex-1`} value={text} onChange={e => setText(e.target.value)} aria-label="Action" placeholder={L('Qué se va a hacer (por ejemplo, revisar agotados en Toronto)', 'What will be done (for example, review out-of-stock in Toronto)')} />
+          <input type="date" className="rounded-xl border border-[#dbe4f3] bg-white px-3 py-2 text-sm" value={due} onChange={e => setDue(e.target.value)} aria-label="Due date" />
+          <button className={btn} disabled={busy || text.trim().length < 3}>{L('Agregar', 'Add')}</button>
+        </form>
+      )}
+      {items.length === 0 ? <p className="mt-3 text-sm text-slate-500">{L('Todavía no hay acciones. Sale del foco del mes: qué se hará para subir la nota.', 'No actions yet. It comes from the focus of the month: what will be done to raise the grade.')}</p> : (
+        <ul className="mt-3 divide-y divide-[#eef2f9] text-sm">
+          {items.map(it => {
+            const done = it.taskId ? data.planDone[it.taskId] : false;
+            return (
+              <li key={it.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
+                <span className={done ? 'text-emerald-700' : 'text-slate-400'}>{done ? '✓' : '○'}</span>
+                <span className={`min-w-0 flex-1 ${done ? 'text-slate-500 line-through' : 'text-slate-800'}`}>{it.text}</span>
+                <span className="text-xs text-slate-500">{monthName(it.ym, locale, 'short')} {it.ym.slice(0, 4)}{it.due ? ` · ${L('vence', 'due')} ${new Date(`${it.due}T12:00:00`).toLocaleDateString(locale, { day: 'numeric', month: 'short' })}` : ''} · {it.by}</span>
+                {!it.taskId && <Chip tone="amber">{L('No está en Tasks', 'Not in Tasks')}</Chip>}
+                {it.taskId && !done && data.canEdit && <button type="button" className="text-xs font-semibold text-[#0a3fbf]" disabled={busy} onClick={() => post({ action: 'planDone', taskId: it.taskId }, L('Hecho.', 'Done.'))}>{L('Marcar hecho', 'Mark done')}</button>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
   );
 }
 
@@ -516,7 +637,7 @@ function DistributorData({ data, post, busy, L }: { data: DistData; post: (b: Re
 
 /* ---------------- Follow-up ---------------- */
 
-function FollowUp({ data, L, locale }: { data: DistData; L: (es: string, en: string) => string; locale: string }) {
+function FollowUp({ data, post, busy, L, locale }: { data: DistData; post: Post; busy: boolean; L: (es: string, en: string) => string; locale: string }) {
   const say = (e: LogEntry) => {
     const v = (x: unknown) => (x === null || x === undefined || x === '' ? '–' : typeof x === 'object' ? Object.entries(x as Record<string, unknown>).map(([k, y]) => `${k}: ${y ?? '–'}`).join(', ') : String(x));
     switch (e.action) {
@@ -527,18 +648,21 @@ function FollowUp({ data, L, locale }: { data: DistData; L: (es: string, en: str
       case 'reopen': return L('Reabrió el mes', 'Reopened the month');
       case 'create': return L('Creó el distribuidor', 'Created the distributor');
       case 'assign': return `${L('Asignación', 'Assignment')}: ${v(e.to)}`;
+      case 'plan': return `${L('Plan de acción', 'Action plan')}: ${v(e.to)}`;
       default: return `${L('Cambió', 'Changed')} ${v(e.to)}`;
     }
   };
   return (
+    <div className="space-y-4">
+    <ActionPlan data={data} post={post} busy={busy} L={L} locale={locale} />
     <div className={card}>
-      <h3 className="mb-1 text-sm font-semibold text-slate-900">{L('Historial', 'History')}</h3>
-      <p className="mb-3 text-xs text-slate-500">{L('El plan de acción, conectado a Tasks, llega en el siguiente paso.', 'The action plan, linked to Tasks, comes in the next step.')}</p>
+      <h3 className="mb-3 text-sm font-semibold text-slate-900">{L('Historial', 'History')}</h3>
       {data.log.length === 0 ? <p className="text-sm text-slate-500">{L('Todavía no hay cambios.', 'No changes yet.')}</p> : (
         <ul className="divide-y divide-[#eef2f9] text-sm">
           {data.log.map((e, i) => <li key={i} className="flex flex-wrap gap-x-3 py-2"><span className="w-36 shrink-0 text-xs text-slate-500">{new Date(e.at).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })}</span><span className="font-semibold text-slate-700">{e.by}</span>{e.ym && <span className="text-xs text-slate-500">{monthName(e.ym, locale, 'short')} {e.ym.slice(0, 4)}</span>}<span className="min-w-0 flex-1 text-slate-800">{say(e)}</span></li>)}
         </ul>
       )}
+    </div>
     </div>
   );
 }
