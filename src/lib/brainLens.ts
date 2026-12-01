@@ -17,6 +17,8 @@ import { tr, replyLang } from './reqLang';
 import { originsOf, originText, sourceOf } from './cerebro/origin';
 import { displayTitle } from './titles';
 import { deriveOf, contactosDe, relationOrigin } from './cerebro/neighborhood';
+import { summaryForNode } from './scorecardStore';
+import { currentBrain } from './brainContext';
 
 // ---------- Texto ----------
 export const norm = (s: unknown) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
@@ -412,10 +414,14 @@ export function dossier(input: { q?: string; nodeIds?: string[]; size?: DossierS
     lastContact[0] && !eventos[0] ? `${tr('Último registro', 'Last record')}: ${lastContact[0].date || tr('s/f', 'n/d')} · ${cut(lastContact[0].subject || lastContact[0].summary || lastContact[0].kind)}` : '',
     steps[0] ? `${tr('Próximo paso', 'Next step')}: ${steps[0].date || tr('sin fecha', 'no date')} · ${cut(steps[0].title, 100)}${(steps[0] as any).overdue || (steps[0].date && steps[0].date < dateStr) ? tr(' (vencido)', ' (overdue)') : ''}` : '',
   ].filter(Boolean).join(' ');
+  // Scorecard de los distribuidores de la consulta («¿cómo va Morgan Williams?»). Quién ve qué: ver summaryForNode.
+  const scorecard = (() => { try { const c = currentBrain(); const viewer = c?.actor ? { id: c.actor, role: c.role } : null; return focus.filter(n => n.type === 'distributor').map(n => summaryForNode({ id: n.id, title: n.title }, viewer)).filter(Boolean); } catch { return []; } })();
+  const sc = scorecard.find(x => x && x.score != null);
+  const scLine = sc ? `${tr('Scorecard', 'Scorecard')} ${sc.month}: ${sc.score} (${sc.grade})${sc.delta != null ? `, ${sc.delta >= 0 ? '+' : ''}${sc.delta} ${tr('vs', 'vs')} ${sc.prev}` : ''}${sc.focus.length ? `. ${tr('Foco', 'Focus')}: ${sc.focus.join('; ')}` : ''}.` : '';
 
   return {
     ok: true as const, size, question: input.q || null,
-    answer,
+    answer: [answer, scLine].filter(Boolean).join(' '), scorecard,
     matched: matched.map(n => ({ ...ref(n), path: rel(n) })),
     core: core.map(n => ({ ...ref(n), path: rel(n) })),
     sources: focus.map(n => ({ ...ref(n), path: rel(n), updated: updated(n), verification: verif(n) })),

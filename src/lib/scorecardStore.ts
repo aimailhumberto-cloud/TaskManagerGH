@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
   Book, Cell, Distributor, Grade, MonthRec, ORIGINAL, ORIGINAL_TOP10, ORIGINAL_YEAR, Person, PlanItem, Region, SMJ, ValueSource, Who,
-  addMonths, cleanNumber, cleanText, isActive, isMine, isSlug, isYm, prevActive, scoreMonth, slugify, ymOf, MAX_BONUS,
+  addMonths, cleanNumber, cleanText, coreName, isActive, isMine, isSlug, isYm, prevActive, scoreMonth, slugify, ymOf, MAX_BONUS,
 } from './scorecard';
 
 export class ScorecardError extends Error { constructor(message: string, public status = 400) { super(message); } }
@@ -272,3 +272,32 @@ export function alertsFor(w: Who, now = new Date()): ScorecardAlerts {
   }
   return out;
 }
+
+// ---------------- resumen para el Cerebro (consultas y agentes) ----------------
+
+export interface ScorecardSummary { distributor: string; url: string; month: string | null; score: number | null; grade: Grade | null; delta: number | null; prev: string | null; closed: boolean; pending: number; focus: string[]; groups: { name: string; score: number | null; grade: Grade | null }[] }
+/**
+ * El scorecard de la ficha de un distribuidor, para la consulta del Cerebro («¿cómo va Morgan Williams?»).
+ * Gerencia y quien lo lleva ven el último mes con nota; los demás (y un agente sin persona), solo el último mes cerrado,
+ * que es lo mismo que ya está en la ficha.
+ */
+export function summaryForNode(node: { id: string; title: string }, viewer?: { id?: string; role?: string } | null): ScorecardSummary | null {
+  const list = listDistributors().filter(d => d.active);
+  const d = list.find(x => x.brainId && x.brainId.toLowerCase() === node.id.toLowerCase()) || list.find(x => !x.brainId && coreName(x.name) === coreName(node.title));
+  if (!d) return null;
+  const full = !!viewer && (['Owner', 'Admin', 'Gerente'].includes(String(viewer.role || '')) || d.owner?.id === viewer.id || d.responsible?.id === viewer.id);
+  const b = getBook(d.slug);
+  const months = Object.keys(b.months).filter(m => (full ? isActive(b, m) : !!b.months[m]?.closed)).sort();
+  const last = months[months.length - 1] || null;
+  const base = { distributor: d.name, url: `/scorecard?d=${d.slug}`, month: last, score: null, grade: null, delta: null, prev: null, closed: false, pending: 0, focus: [], groups: [] };
+  if (!last) return base;
+  const ms = scoreMonth(b, last, SMJ, d);
+  const p = prevActive(b, last);
+  const before = p ? scoreMonth(b, p, SMJ, d).score : null;
+  return {
+    ...base, score: ms.score, grade: ms.grade, prev: p, delta: before != null && ms.score != null ? Math.round((ms.score - before) * 10) / 10 : null,
+    closed: ms.closed, pending: full ? ms.pendingCount : 0,
+    focus: focusList(ms), groups: ms.groups.map(g => ({ name: g.g.name, score: g.score, grade: g.grade })),
+  };
+}
+const focusList = (ms: ReturnType<typeof scoreMonth>) => ms.kpis.filter(r => !r.cause && r.lost > 0).sort((a, b) => b.lost - a.lost).slice(0, 3).map(r => `${r.k.name}: ${r.missing ? 'no data yet' : `grade ${r.grade}`}`);

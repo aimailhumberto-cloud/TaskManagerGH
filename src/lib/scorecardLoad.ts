@@ -28,7 +28,7 @@ export const SYNONYMS: Record<string, string[]> = {
   invdays: ['inventory days at distributor', 'dias de inventario', 'inventory days', 'days of inventory', 'stock days', 'inventario', 'doh', 'doi'],
   backorders: ['back orders distributor', 'back orders', 'backorders', 'back order', 'pedidos pendientes', 'backlog'],
   paylate: ['days late vs payment terms', 'dias de atraso', 'days late', 'atraso'],
-  pay: ['payment days', 'dias de pago', 'paga a', 'pagan a', 'paid in', 'pays in', 'pago', 'dso', 'pay'],
+  pay: ['payment days', 'dias de pago', 'paga a', 'pagan a', 'paid in', 'pays in', 'paid at', 'pays at', 'paying at', 'payment', 'pago', 'dso', 'pay'],
   tradefund: ['trade fund used with proof', 'fondo de trade', 'trade fund', 'trade spend', 'fondo'],
   claim: ['invoice claims', 'reclamos', 'reclamo', 'claims', 'claim'],
   rep: ['reports and data on time', 'market report submission', 'reportes de mercado', 'data sharing', 'datos a tiempo', 'reportes', 'reports'],
@@ -187,16 +187,20 @@ export function tableItems(rows: string[][], layout: Layout, ctx: Context, list:
  * «octubre: 96% de la meta, paga a 38 días, corrige reclamos a 1.5» → valores. Sin modelo: por palabras.
  * Lo que tiene número pero no se entendió queda en `leftovers` (ahí entra el modelo, si está).
  */
+const RELATIVE = /\b(off by|by \d|more than|less than|up by|down by|increased? by|decreased? by|grew by|fell by|dropped by|rose by|m[aá]s que|menos que|subi[oó] en|baj[oó] en|aument[oó] en|cay[oó] en|por encima|por debajo)\b/i;
 export function parseLine(text: string, ctx: Context): { ym: string | null; items: { kpi: string; v: number; raw: string }[]; leftovers: string[] } {
   const t = String(text || '').slice(0, 2000);
   const month = monthIn(t, ctx.year) || ctx.ym || null;
-  const parts = t.split(/[,;\n]|\s+y\s+|\s+and\s+|\.\s+/i).map(s => s.trim()).filter(Boolean);
+  // La coma entre dígitos es decimal («0,8%»): no separa.
+  const parts = t.split(/(?<!\d),|,(?!\d)|[;\n]|\s+y\s+|\s+and\s+|\.\s+/i).map(s => s.trim()).filter(Boolean);
   const items: { kpi: string; v: number; raw: string }[] = [], leftovers: string[] = [];
   for (const p of parts) {
     const nums = [...p.matchAll(/-?\d+(?:[.,]\d+)?/g)].map(m => m[0]).filter(n => !/^20\d\d$/.test(n));
     if (!nums.length) continue;
     const kpi = kpiFrom(p.replace(/-?\d+(?:[.,]\d+)?\s*%?/g, ' '));
     const v = cleanNumber(nums[nums.length === 1 ? 0 : nums.length - 1]);
+    // «off by 9», «12% más que el año pasado», «subió en 3»: es una diferencia, no el valor. Eso lo decide el modelo.
+    if (RELATIVE.test(p)) { leftovers.push(p); continue; }
     if (kpi && v !== null && nums.length === 1) { const i = items.findIndex(x => x.kpi === kpi); if (i >= 0) items.splice(i, 1); items.push({ kpi, v, raw: p }); }
     else leftovers.push(p);
   }

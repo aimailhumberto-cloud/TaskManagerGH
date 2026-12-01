@@ -21,6 +21,24 @@ import type { ToolDef } from './ollama';
 import { tr, tw } from '../reqLang';
 import { structure, creatableType, creatableNames, canonRelation, relationNames, relationFits, PROTECTED_FIELDS } from './structure';
 import { checkOrigin, stampFields, stampRelation, dropRelationSource, markFieldsVerified, stampText, ORIGIN_HELP } from './origin';
+import { listDistributors, setValues as scorecardSet } from '../scorecardStore';
+import { KPIS as SC_KPIS, kpiFrom, kpiOf, matchDistributor } from '../scorecardLoad';
+import { cleanNumber, isYm } from '../scorecard';
+
+/** Distribuidor del scorecard: por el id de su ficha o por su nombre. */
+export function scorecardDistributor(x: unknown) {
+  const s = String(x || '').trim(); if (!s) return null;
+  const list = listDistributors().filter(d => d.active);
+  return list.find(d => d.brainId && d.brainId.toLowerCase() === s.toLowerCase()) || matchDistributor(s, list);
+}
+/** Valores del scorecard como {código: número} (acepta también una lista [{indicador, valor}] o nombres en vez de códigos). */
+export function scorecardValues(v: unknown): { kpi: string; v: number }[] {
+  if (typeof v === 'string') { const txt = v; try { v = JSON.parse(txt); } catch { v = Object.fromEntries(txt.split(/[,;\n]/).map((x: string) => x.split(/[:=]/)).filter((p: string[]) => p.length === 2).map(([a, b]: string[]) => [a.trim(), b.trim()])); } }
+  const pairs: [unknown, unknown][] = Array.isArray(v) ? v.map((x: any) => [x?.indicador ?? x?.kpi ?? x?.codigo, x?.valor ?? x?.value]) : v && typeof v === 'object' ? Object.entries(v as Record<string, unknown>) : [];
+  const out = new Map<string, number>();
+  for (const [k, val] of pairs) { const id = kpiOf(String(k || '').toLowerCase())?.id || kpiFrom(k); const n = cleanNumber(val); if (id && n !== null) out.set(id, n); }
+  return [...out].map(([kpi, n]) => ({ kpi, v: n }));
+}
 
 export interface Op { name: string; args: Record<string, any> }
 export type Level = 'sola' | 'aprobar';
@@ -43,6 +61,7 @@ export const MENU: Record<string, Def> = {
   agendar: { level: 'sola', desc: 'Crea o mueve una reunión, llamada, viaje o evento. Pon en «con» SOLO los ids de las personas (o empresas) que el pedido nombra como participantes; nunca ciudades, mercados ni destinos; la app arma el título y lo anota en sus fichas. Si ya existe, lo mueve.', params: { titulo: 'tema corto, sin nombres de personas (ej.: «ver second brain»)', fecha: 'AAAA-MM-DD', con: 'lista de ids de fichas (personas, empresas) con quienes es', hora: 'HH:MM 24h (opcional)', hora_fin: 'HH:MM hora de llegada o de fin (ponla siempre que el pedido la diga)', tipo: 'reunion|viaje|evento', lugar: 'opcional', fecha_fin: 'AAAA-MM-DD si termina o llega otro día (ej. llega al día siguiente)', detalle: 'detalle completo en texto: aerolínea, número de vuelo, escala, y las dudas o avisos del pedido (ej. boleto sin verificar, zona horaria sin confirmar). No pierdas ningún dato del pedido.', ficha: 'id de la ficha principal (opcional)' }, required: ['titulo', 'fecha'], touches: a => linked(a) },
   cancelar_evento: { level: 'sola', desc: 'Quita un evento de la agenda.', params: { titulo: 'título exacto', fecha: 'AAAA-MM-DD' }, required: ['titulo', 'fecha'] },
   registrar_indicador: { level: 'sola', desc: 'Guarda el valor de un indicador (ventas, volumen…). Solo cifras que vengan en el pedido.', params: { nombre: 'nombre del indicador', valor: 'número', unidad: 'opcional', meta: 'número (opcional)', periodo: 'opcional', inicio: 'AAAA-MM-DD (opcional)', fin: 'AAAA-MM-DD (opcional)', arranque: 'valor de partida (opcional)', sentido: 'up|down (opcional; down si bajar es bueno)', nota: 'fuente de la cifra' }, required: ['nombre', 'valor'] },
+  calificar_distribuidor: { level: 'sola', desc: 'Propone cifras del scorecard de un distribuidor (Distributor Scorecard): volumen contra meta, crecimiento, sell-out, agotados, días de pago, inventario, reclamos… Quedan POR ACEPTAR en el scorecard: no cuentan hasta que una persona las acepta. Úsala para esas cifras en vez de registrar_indicador.', params: { distribuidor: 'id de la ficha del distribuidor o su nombre', mes: 'AAAA-MM del mes que se califica', valores: `objeto {código: número}; porcentaje como número (96 para 96%). Códigos: ${SC_KPIS.map(k => `${k.id} (${k.name})`).join(', ')}`, nota: 'de dónde sale: correo, reporte, quién lo dijo (opcional)' }, required: ['distribuidor', 'mes', 'valores'], touches: () => [] },
   actualizar_campos: { level: 'sola', desc: 'Cambia datos de una ficha (teléfono, correo, cargo, ciudad…). No cambia identidad, permisos ni verificación.', params: { ficha: 'id de la ficha', campos: 'objeto {campo: valor}', ...ORIGIN_PARAMS }, required: ['ficha', 'campos'], touches: a => [a.ficha] },
   cambiar_nombre: { level: 'sola', desc: 'Cambia cómo se llama una ficha en pantalla (el título visible) y su nombre preferido: un «Dr.», «Miss», «Ms.» o una grafía corregida. El nombre anterior queda como alias. No toca el nombre ni el apellido, ni el archivo ni el id. Se puede deshacer.', params: { ficha: 'id de la ficha', nombre: 'el nombre completo tal como debe verse, con su trato (ej. «Miss Ana Mohamed»)', ...ORIGIN_PARAMS }, required: ['ficha', 'nombre'], touches: a => [a.ficha] },
   conectar: { level: 'sola', desc: 'Conecta dos fichas. Las relaciones permitidas son las de la estructura vigente.', params: { desde: 'id de la ficha', hacia: 'id de la otra ficha', relacion: 'una de las permitidas', ...ORIGIN_PARAMS }, required: ['desde', 'hacia', 'relacion'], touches: a => [a.desde] },
@@ -59,7 +78,7 @@ const descOf = (name: string, d: Def): string => {
   if (name === 'crear_ficha') return `Crea una ficha nueva. Tipos: ${Object.entries(structure().types).filter(([, t]) => t.creatable).map(([k]) => k).join(', ')}. Antes comprueba que no exista.`;
   return d.desc;
 };
-export const toolDefs = (): ToolDef[] => Object.entries(MENU).map(([name, d]) => ({ type: 'function', function: { name, description: descOf(name, d), parameters: { type: 'object', properties: Object.fromEntries(Object.entries(d.params).map(([k, v]) => [k, { type: k === 'campos' ? 'object' : k === 'conectar_con' || k === 'con' || k === 'campos_verificados' ? 'array' : k === 'valor' || k === 'meta' ? 'number' : 'string', description: v }])), required: d.required } } }));
+export const toolDefs = (): ToolDef[] => Object.entries(MENU).map(([name, d]) => ({ type: 'function', function: { name, description: descOf(name, d), parameters: { type: 'object', properties: Object.fromEntries(Object.entries(d.params).map(([k, v]) => [k, { type: k === 'campos' || k === 'valores' ? 'object' : k === 'conectar_con' || k === 'con' || k === 'campos_verificados' ? 'array' : k === 'valor' || k === 'meta' ? 'number' : 'string', description: v }])), required: d.required } } }));
 
 /** Un trato al principio de un nombre o apellido: eso va en el nombre visible, no en first_name / last_name. */
 const HONORIFIC = /^(dr|dra|doc|doctor|doctora|miss|ms|mrs|mr|mx|sr|sra|srta|sir|madam|prof|lic|ing|arq)\.?\s+\S/i;
@@ -81,6 +100,11 @@ export function validateOp(op: Op, created: Set<string> = new Set()): string | n
   if (op.name === 'agendar') for (const id of linked(a)) if (!exists(id)) return tr(`agendar: la ficha «${id}» no existe. Usa un id de la lista, búscala, o pregunta quién es.`, `agendar: the note “${id}” does not exist. Use an id from the list, search for it, or ask who it is.`);
   for (const k of ['fecha', 'vence', 'proximo_paso_fecha', 'fecha_fin']) if (a[k] && !DAY.test(String(a[k]))) return tr(`${op.name}: «${k}» debe ser AAAA-MM-DD.`, `${op.name}: “${k}” must be YYYY-MM-DD.`);
   for (const k of ['hora', 'hora_fin']) if (a[k] && !TIME.test(String(a[k]))) return tr(`${op.name}: «${k}» debe ser HH:MM en 24 horas.`, `${op.name}: “${k}” must be HH:MM in 24-hour time.`);
+  if (op.name === 'calificar_distribuidor') {
+    if (!scorecardDistributor(a.distribuidor)) return tr(`calificar_distribuidor: «${a.distribuidor}» no está en el scorecard. Usa el id de la ficha del distribuidor o su nombre exacto.`, `calificar_distribuidor: “${a.distribuidor}” is not in the scorecard. Use the distributor's note id or its exact name.`);
+    if (!isYm(String(a.mes))) return tr('calificar_distribuidor: «mes» debe ser AAAA-MM.', 'calificar_distribuidor: “mes” must be YYYY-MM.');
+    if (!scorecardValues(a.valores).length) return tr('calificar_distribuidor: «valores» necesita al menos un {código: número} con los códigos de la lista.', 'calificar_distribuidor: “valores” needs at least one {code: number} with the listed codes.');
+  }
   if (op.name === 'registrar_indicador' && !Number.isFinite(Number(a.valor))) return tr('registrar_indicador: «valor» debe ser un número.', 'registrar_indicador: “valor” must be a number.');
   if (op.name === 'actualizar_campos' || op.name === 'crear_ficha' || op.name === 'conectar') { const bad = checkOrigin(a); if (bad) return `${op.name}: ${bad}`; }
   if (op.name === 'marcar_verificado' && a.campos_verificados !== undefined) {
@@ -135,7 +159,7 @@ export function validateOp(op: Op, created: Set<string> = new Set()): string | n
 /** Id que crearía una operación crear_ficha (para que el resto del plan pueda referirse a ella). */
 export const createdIdOf = (op: Op) => (op.name === 'crear_ficha' && creatableType(op.args?.tipo) ? newId(op.args.tipo, String(op.args.nombre || '')) : null);
 /** A qué interruptor de autonomía pertenece cada operación. */
-const KIND: Record<string, 'agenda' | 'novedades' | 'contactos' | 'cifras'> = { crear_tarea: 'agenda', completar_tarea: 'agenda', reprogramar_tarea: 'agenda', agendar: 'agenda', cancelar_evento: 'agenda', registrar_novedad: 'novedades', actualizar_campos: 'novedades', cambiar_nombre: 'novedades', conectar: 'novedades', desconectar: 'novedades', crear_ficha: 'contactos', registrar_indicador: 'cifras' };
+const KIND: Record<string, 'agenda' | 'novedades' | 'contactos' | 'cifras'> = { crear_tarea: 'agenda', completar_tarea: 'agenda', reprogramar_tarea: 'agenda', agendar: 'agenda', cancelar_evento: 'agenda', registrar_novedad: 'novedades', calificar_distribuidor: 'cifras', actualizar_campos: 'novedades', cambiar_nombre: 'novedades', conectar: 'novedades', desconectar: 'novedades', crear_ficha: 'contactos', registrar_indicador: 'cifras' };
 export const kindOf = (op: Op) => KIND[op.name] || null;
 export const kindName = (k: string): string => ({ agenda: tr('tareas y agenda', 'tasks and agenda'), novedades: tr('novedades y datos de fichas', 'updates and note data'), contactos: tr('fichas nuevas (contactos, empresas)', 'new notes (contacts, companies)'), cifras: tr('cifras e indicadores', 'figures and indicators') } as Record<string, string>)[k] || k;
 /**
@@ -173,6 +197,7 @@ export function describeOp(op: Op): string {
     case 'agendar': { const end = a.hora_fin || a.fecha_fin ? tr(` · hasta ${a.fecha_fin && a.fecha_fin !== a.fecha ? a.fecha_fin + ' ' : ''}${a.hora_fin || ''}`, ` · until ${a.fecha_fin && a.fecha_fin !== a.fecha ? a.fecha_fin + ' ' : ''}${a.hora_fin || ''}`).trimEnd() : ''; const det = a.detalle ? tr(` · detalle: ${String(a.detalle).slice(0, 400)}`, ` · details: ${String(a.detalle).slice(0, 400)}`) : '';
       return tr(`Agenda: «${eventTitle(a)}» el ${a.fecha}${a.hora ? ` a las ${a.hora}` : ''}${end}${linked(a).length ? ` · se anota en ${linked(a).join(', ')}` : ''}${det}`, `Agenda: “${eventTitle(a)}” on ${a.fecha}${a.hora ? ` at ${a.hora}` : ''}${end}${linked(a).length ? ` · noted in ${linked(a).join(', ')}` : ''}${det}`); }
     case 'cancelar_evento': return tr(`Quitar de la agenda «${a.titulo}» del ${a.fecha}`, `Remove from the agenda “${a.titulo}” of ${a.fecha}`);
+    case 'calificar_distribuidor': { const d = scorecardDistributor(a.distribuidor); const vs = scorecardValues(a.valores).map(x => `${x.kpi} ${x.v}`).join(', '); return tr(`Proponer al scorecard de ${d?.name || a.distribuidor} (${a.mes}): ${vs} · queda por aceptar`, `Propose to ${d?.name || a.distribuidor}'s scorecard (${a.mes}): ${vs} · waits to be accepted`); }
     case 'registrar_indicador': return tr(`Indicador «${a.nombre}»: ${a.valor}${a.unidad ? ' ' + a.unidad : ''}`, `Indicator “${a.nombre}”: ${a.valor}${a.unidad ? ' ' + a.unidad : ''}`);
     case 'cambiar_nombre': { const n = (loadBrainGraph().allNodes || []).find(x => x.id === String(a.ficha)); return tr(`Cambiar el nombre de ${a.ficha}: «${n ? titleName(n.title) : '?'}» → «${String(a.nombre).trim()}»`, `Rename ${a.ficha}: “${n ? titleName(n.title) : '?'}” → “${String(a.nombre).trim()}”`) + originSuffix(a); }
     case 'actualizar_campos': return tr(`Actualizar ${a.ficha}: `, `Update ${a.ficha}: `) + Object.entries(a.campos || {}).map(([k, v]) => `${k} = ${String(v).slice(0, 60)}`).join(', ') + originSuffix(a);
@@ -241,6 +266,12 @@ export function executeOp(op: Op): string {
       return moved ? tr(`«${ev.title}» movida del ${oldDate} al ${whenShow}`, `“${ev.title}” moved from ${oldDate} to ${whenShow}`) : tr(`«${ev.title}» en la agenda el ${whenShow}`, `“${ev.title}” on the agenda for ${whenShow}`);
     }
     case 'cancelar_evento': { const ev = listEvents(vault).find(e => e.title.toLowerCase() === String(a.titulo).toLowerCase() && e.date === a.fecha); if (!ev || !deleteEvent(vault, ev.id)) throw new Error(tr('No se encontró el evento.', 'The event was not found.')); return tr(`«${ev.title}» quitado de la agenda`, `“${ev.title}” removed from the agenda`); }
+    case 'calificar_distribuidor': {
+      const d = scorecardDistributor(a.distribuidor); if (!d) throw new Error(tr('Ese distribuidor no está en el scorecard.', 'That distributor is not in the scorecard.'));
+      const vals = scorecardValues(a.valores);
+      scorecardSet(d.slug, String(a.mes), vals.map(x => ({ kpi: x.kpi, v: x.v, note: a.nota })), { id: 'cerebro', name: by }, 'brain', 'pending');
+      return tr(`Scorecard de ${d.name} (${a.mes}): ${vals.length} ${vals.length === 1 ? 'valor propuesto' : 'valores propuestos'}, por aceptar en /scorecard`, `${d.name} scorecard (${a.mes}): ${vals.length} proposed ${vals.length === 1 ? 'value' : 'values'}, to accept in /scorecard`);
+    }
     case 'registrar_indicador': { const k = setKpi(vault, { name: a.nombre, value: Number(a.valor), unit: a.unidad, target: a.meta, period: a.periodo, startDate: a.inicio, endDate: a.fin, baseline: a.arranque, direction: a.sentido, note: a.nota }, by); return tr(`Indicador «${k.name}» = ${k.value}${k.unit ? ' ' + k.unit : ''}`, `Indicator “${k.name}” = ${k.value}${k.unit ? ' ' + k.unit : ''}`); }
     case 'cambiar_nombre': {
       const f = nodeOk(a.ficha)!; const nm = String(a.nombre).replace(/\s+/g, ' ').trim(); const stamp = { clase: a.clase, fuente: a.fuente, por: by, at: new Date().toISOString() };

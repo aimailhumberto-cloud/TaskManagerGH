@@ -109,6 +109,14 @@ async function main() {
   t('I6 si una persona escribe el valor, la propuesta se descarta', D.getBook(MW).months['2026-11'].values.claim.v === 1.2 && !D.getBook(MW).months['2026-11'].pending);
   t('I7 el historial lo cuenta', D.readLog(MW).some(l => l.action === 'propose') && D.readLog(MW).some(l => l.action === 'accept') && D.readLog(MW).some(l => l.action === 'reject'));
 
+  // K. Banco de mensajes: lo que se entiende por palabras tiene que salir bien; lo dudoso no se adivina (va al modelo).
+  const Bk = await import('../src/lib/scorecardBank');
+  for (const c of Bk.BANK) {
+    const p = Ld.parseLine(c.text, { year: 2026, ym: c.ym });
+    if (c.via === 'palabras') { const g = Bk.grade(c, p.items, p.ym); t(`K ${c.id} ${c.text}`, g.ok, g.why); }
+    else t(`K ${c.id} no adivina: ${c.text}`, !p.items.some(i => i.kpi in c.expect && c.expect[i.kpi] !== i.v), JSON.stringify(p.items));
+  }
+
   // J. El modelo (servidor falso)
   let lastBody: any = null;
   const srv = http.createServer((req, res) => { let raw = ''; req.on('data', c => (raw += c)); req.on('end', () => { lastBody = JSON.parse(raw || '{}'); res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ model: 'fake', message: { content: '', tool_calls: [{ function: { name: 'scorecard_values', arguments: { month: 'Nov 2026', values: [{ kpi: 'vol', value: 97 }, { kpi: 'nada', value: 5 }, { kpi: 'pay', value: 'x' }, { kpi: 'invdays', value: 52, note: 'DOH 52' }], unclear: 'a number without label' } } }] } })); }); });

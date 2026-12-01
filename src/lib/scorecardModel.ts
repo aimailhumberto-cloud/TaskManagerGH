@@ -6,7 +6,7 @@
 import { chat, llmConfigured, LlmError, type ChatMessage, type ToolDef } from './cerebro/ollama';
 import { loadSettings } from './cerebro/settings';
 import { getPrimaryVaultPath } from './smjBrainService';
-import { KPIS, kpiOf, parseMonth } from './scorecardLoad';
+import { KPIS, kpiOf, parseLine, parseMonth } from './scorecardLoad';
 import { cleanNumber, cleanText } from './scorecard';
 
 export const modelReady = () => llmConfigured();
@@ -52,4 +52,23 @@ export async function modelRead(input: { text?: string; imageBase64?: string; ye
     return k && v !== null ? [{ kpi: k.id, v, raw: cleanText(x?.note, 120) || `${k.id} ${v}` }] : [];
   });
   return { ym: a.month ? parseMonth(a.month, input.year) : null, items, unclear: cleanText(a.unclear, 300), model: r.model, ms: r.ms };
+}
+
+/**
+ * La línea para el Cerebro: primero por palabras; lo dudoso (o si no se entendió nada) lo lee el modelo, si está.
+ * Lo que ya se entendió por palabras manda; el modelo solo completa lo que faltó. Lo usan la pantalla y el banco.
+ */
+export async function readLine(text: string, ctx: { year: number; ym: string | null; slug?: string | null }, context = ''): Promise<{ ym: string | null; items: { kpi: string; v: number; raw: string }[]; notes: string[]; usedModel: boolean; ms: number }> {
+  const t0 = Date.now();
+  const p = parseLine(text, ctx); const items = [...p.items]; let ym = p.ym; let usedModel = false; const notes: string[] = [];
+  if (p.leftovers.length || !items.length) {
+    if (modelReady()) {
+      try {
+        const r = await modelRead({ text, year: ctx.year, context }); usedModel = true;
+        for (const it of r.items) if (!items.some(x => x.kpi === it.kpi)) items.push(it);
+        ym = ym || r.ym; if (r.unclear) notes.push(`The Brain could not place: ${r.unclear}`);
+      } catch (e: any) { notes.push(`The Brain model did not answer (${String(e?.message || e).slice(0, 120)}). Only what was understood by words is shown.`); }
+    } else for (const l of p.leftovers) notes.push(`Not understood: “${l.slice(0, 80)}”. Write it as KPI and number, for example “claims 1.5”.`);
+  }
+  return { ym, items, notes, usedModel, ms: Date.now() - t0 };
 }

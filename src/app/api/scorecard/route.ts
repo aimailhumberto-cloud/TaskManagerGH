@@ -8,9 +8,9 @@ import {
   setBonus, setCause, setValues, updateDistributor,
 } from '@/lib/scorecardStore';
 import {
-  Item, Target, applyChanges, cleanMapping, detectLayout, distributorTemplate, parseDelimited, parseLine, previewItems, rememberMapping, rememberedMapping, tableItems, templateSheets,
+  Item, Target, applyChanges, cleanMapping, detectLayout, distributorTemplate, parseDelimited, previewItems, rememberMapping, rememberedMapping, tableItems, templateSheets,
 } from '@/lib/scorecardLoad';
-import { modelRead, modelReady } from '@/lib/scorecardModel';
+import { modelRead, modelReady, readLine } from '@/lib/scorecardModel';
 import { XlsxError, readXlsx, writeXlsx } from '@/lib/xlsx';
 import { brainDistributors, daysFrom, findNode, gradeToFiche, planTask, planTaskDone, profileOf, taskStates, unlinkedBrainDistributors } from '@/lib/scorecardBrain';
 import { canSee, inMyTeam, people, who } from './auth';
@@ -261,13 +261,7 @@ async function loadPreview(w: Who, b: any) {
     const context = `Distributor: ${d.name}. Month being scored: ${ym || 'not given'}.`;
     if (src === 'line') {
       if (text.trim().length < 3) return NextResponse.json({ error: 'Write what to load, for example: “Nov: 96% of target, pays in 38 days”.' }, { status: 400 });
-      const p = parseLine(text, ctx); found = p.items; month = p.ym || ym;
-      if (p.leftovers.length || !found.length) {
-        if (modelReady()) {
-          try { const r = await modelRead({ text, year: ctx.year, context }); usedModel = true; for (const it of r.items) if (!found.some(x => x.kpi === it.kpi)) found.push(it); month = month || r.ym; if (r.unclear) extra.push({ text: `The Brain could not place: ${r.unclear}` }); }
-          catch (e: any) { extra.push({ text: `The Brain model did not answer (${String(e?.message || e).slice(0, 120)}). Only what was understood by words is shown.` }); }
-        } else for (const l of p.leftovers) extra.push({ text: `Not understood: “${l.slice(0, 80)}”. Write it as KPI and number, for example “claims 1.5”.` });
-      }
+      const r = await readLine(text, ctx, context); found = r.items; month = r.ym || ym; usedModel = r.usedModel; for (const n of r.notes) extra.push({ text: n });
     } else {
       const img = String(b?.image || '').replace(/^data:image\/[a-z]+;base64,/, '');
       if (!img || img.length > 11_000_000) return NextResponse.json({ error: 'Send one photo of up to 8 MB.' }, { status: 400 });
