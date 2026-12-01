@@ -1,12 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { sameRequestOrigin } from '@/lib/auth';
 import {
-  Distributor, SMJ, addMonths, canEditDistributor, canSeeCompany, isActive, isMine, isSlug, isYm, scoreMonth, trend, weighted, ymOf,
+  Distributor, SMJ, ValueSource, Who, addMonths, canEditDistributor, canSeeCompany, isActive, isMine, isSlug, isYm, scoreMonth, trend, weighted, ymOf,
 } from '@/lib/scorecard';
 import {
-  ScorecardError, addPlan, addRegion, closeMonth, createDistributor, getBook, getDistributor, listDistributors, listRegions, readLog, reopenMonth,
+  ScorecardError, acceptPending, addPlan, addRegion, closeMonth, createDistributor, getBook, getDistributor, listDistributors, listRegions, readLog, rejectPending, reopenMonth,
   setBonus, setCause, setValues, updateDistributor,
 } from '@/lib/scorecardStore';
+import {
+  Item, Target, applyChanges, cleanMapping, detectLayout, distributorTemplate, parseDelimited, parseLine, previewItems, rememberMapping, rememberedMapping, tableItems, templateSheets,
+} from '@/lib/scorecardLoad';
+import { modelRead, modelReady } from '@/lib/scorecardModel';
+import { XlsxError, readXlsx, writeXlsx } from '@/lib/xlsx';
 import { brainDistributors, daysFrom, findNode, gradeToFiche, planTask, planTaskDone, profileOf, taskStates, unlinkedBrainDistributors } from '@/lib/scorecardBrain';
 import { canSee, inMyTeam, people, who } from './auth';
 export const dynamic = 'force-dynamic';
@@ -17,6 +22,21 @@ const fail = (e: unknown) => e instanceof ScorecardError
 const noSession = () => NextResponse.json({ error: 'Sign in to continue.' }, { status: 401 });
 const vol = (d: Distributor, ym: string) => d.volume?.[ym.slice(0, 4)] || 0;
 const LINKER = { id: 'scorecard', name: 'Brain link' };
+
+/** Distribuidores de una vista: la compañía (gerencia), mi equipo (gerencia) o mi cartera. */
+function viewOf(w: Who, all: Distributor[], asked: string | null): { view: 'company' | 'team' | 'portfolio'; list: Distributor[] } {
+  const view = asked === 'company' && canSeeCompany(w) ? 'company' : asked === 'team' && w.manager ? 'team' : asked === 'portfolio' ? 'portfolio' : canSeeCompany(w) ? 'company' : 'portfolio';
+  return { view, list: view === 'company' ? all : view === 'team' ? all.filter(d => inMyTeam(w, d)) : all.filter(d => isMine(w, d)) };
+}
+
+// Vistas previas de carga: se guardan aquí 20 minutos y al confirmar se aplica exactamente lo que se vio (nunca lo que mande la pantalla).
+type Cached = { by: string; at: number; items: Item[]; src: ValueSource; signature?: string; mapping?: Record<string, Target> | null };
+const CACHE: Map<string, Cached> = ((globalThis as any).__scorecardPreviews ??= new Map());
+function keep(c: Omit<Cached, 'at'>): string {
+  const now = Date.now(); for (const [k, v] of CACHE) if (now - v.at > 20 * 60_000) CACHE.delete(k);
+  const id = `p${now.toString(36)}${Math.random().toString(36).slice(2, 10)}`; CACHE.set(id, { ...c, at: now }); return id;
+}
+const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 function row(d: Distributor, ym: string) {
   const book = getBook(d.slug);
@@ -63,6 +83,20 @@ export async function GET(request: NextRequest) {
     const ranked = [...all].sort((a, b) => vol(b, ym) - vol(a, ym));
     const totalVol = ranked.reduce((a, d) => a + vol(d, ym), 0);
 
+    const tpl = q.get('template');
+    if (tpl) {
+      let buf: Buffer, fname: string;
+      if (tpl === 'distributor') {
+        const d = all.find(x => x.slug === q.get('d'));
+        if (!d || !canSee(w, d)) return NextResponse.json({ error: 'Distributor not found.' }, { status: 404 });
+        buf = writeXlsx(distributorTemplate(d, Number(ym.slice(0, 4)), getBook(d.slug))); fname = `${d.slug}-monthly-report-${ym.slice(0, 4)}.xlsx`;
+      } else {
+        const { list } = viewOf(w, all, q.get('view'));
+        buf = writeXlsx(templateSheets(list.filter(d => canEditDistributor(w, d)), ym, getBook)); fname = `scorecard-${ym}.xlsx`;
+      }
+      return new NextResponse(new Uint8Array(buf), { headers: { 'Content-Type': XLSX_TYPE, 'Content-Disposition': `attachment; filename="${fname}"`, 'Cache-Control': 'no-store' } });
+    }
+
     const slug = q.get('d');
     if (slug) {
       const d = all.find(x => x.slug === slug) || null;
@@ -80,8 +114,7 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const view = q.get('view') === 'company' && canSeeCompany(w) ? 'company' : q.get('view') === 'team' && w.manager ? 'team' : q.get('view') === 'portfolio' ? 'portfolio' : canSeeCompany(w) ? 'company' : 'portfolio';
-    const list = view === 'company' ? all : view === 'team' ? all.filter(d => inMyTeam(w, d)) : all.filter(d => isMine(w, d));
+    const { view, list } = viewOf(w, all, q.get('view'));
     const rows = list.map(d => row(d, ym)).sort((a, b) => b.volume - a.volume || a.name.localeCompare(b.name));
     let fromBrain: ReturnType<typeof unlinkedBrainDistributors> = [];
     if (w.canWrite) { try { fromBrain = unlinkedBrainDistributors(all, w); } catch {} }
@@ -122,6 +155,17 @@ export async function POST(request: NextRequest) {
       if (bf?.paymentTerms != null) d = updateDistributor(d.slug, { paymentTerms: bf.paymentTerms }, by);
       return NextResponse.json({ ok: true, distributor: d });
     }
+    if (action === 'loadPreview') return await loadPreview(w, b);
+    if (action === 'loadApply') {
+      const c = CACHE.get(String(b?.previewId || ''));
+      if (!c || c.by !== w.id) return NextResponse.json({ error: 'That preview expired. Load it again.' }, { status: 410 });
+      const list = listDistributors().filter(x => x.active && canSee(w, x));
+      const pv = previewItems(c.items, w, list, getBook);
+      const r = applyChanges(pv.changes, by, c.src, setValues);
+      if (c.signature && c.mapping) { try { rememberMapping(c.signature, c.mapping); } catch {} }
+      CACHE.delete(String(b.previewId));
+      return NextResponse.json({ ok: true, ...r, problems: [...pv.problems, ...r.failed] });
+    }
     if (action === 'region') {
       if (!w.manager) return NextResponse.json({ error: 'Only management creates regions.' }, { status: 403 });
       return NextResponse.json({ ok: true, region: addRegion(b?.name), regions: listRegions() });
@@ -159,6 +203,9 @@ export async function POST(request: NextRequest) {
     if (action === 'cause') return NextResponse.json({ ok: true, book: setCause(slug, ym, String(b?.kpi || ''), b?.reason, by) });
     if (action === 'bonus') return NextResponse.json({ ok: true, book: setBonus(slug, ym, b?.pts, b?.reason, by) });
     if (action === 'reopen') return NextResponse.json({ ok: true, book: reopenMonth(slug, ym, by) });
+    const kpis = Array.isArray(b?.kpis) ? b.kpis.map((x: unknown) => String(x)).slice(0, 40) : null;
+    if (action === 'accept') return NextResponse.json({ ok: true, ...acceptPending(slug, ym, kpis, by) });
+    if (action === 'reject') return NextResponse.json({ ok: true, ...rejectPending(slug, ym, kpis, by) });
     if (action === 'close') {
       const book = closeMonth(slug, ym, by);
       let fiche: { ok: boolean; changeId?: string; why?: string };
@@ -176,3 +223,64 @@ export async function POST(request: NextRequest) {
   } catch (e) { return fail(e); }
 }
 
+/**
+ * Vista previa de una carga. source: paste (texto de Excel o CSV) · file (Excel o CSV en base64) · line (la línea para el Cerebro) · photo.
+ * Devuelve lo que cambiaría y un previewId para confirmar.
+ */
+async function loadPreview(w: Who, b: any) {
+  const src = String(b?.source || '');
+  const all = listDistributors().filter(x => x.active);
+  const list = all.filter(x => canSee(w, x));
+  const d = isSlug(String(b?.d || '')) ? list.find(x => x.slug === b.d) || null : null;
+  const ym = isYm(b?.ym) ? String(b.ym) : null;
+  const ctx = { slug: d?.slug || null, ym, year: Number((ym || ymOf()).slice(0, 4)) };
+  if (src === 'paste' || src === 'file') {
+    let rows: string[][];
+    try {
+      if (src === 'paste') rows = parseDelimited(String(b?.text || '').slice(0, 2_000_000));
+      else {
+        const buf = Buffer.from(String(b?.file || ''), 'base64');
+        if (!buf.length) return NextResponse.json({ error: 'The file is empty.' }, { status: 400 });
+        rows = buf.subarray(0, 2).toString('latin1') === 'PK' ? readXlsx(buf) : parseDelimited(buf.toString('utf8'));
+      }
+    } catch (e) { return NextResponse.json({ error: e instanceof XlsxError ? e.message : 'Could not read that file.' }, { status: 400 }); }
+    if (!rows.length) return NextResponse.json({ error: 'There is nothing to read.' }, { status: 400 });
+    const asked = cleanMapping(b?.mapping);
+    let layout = detectLayout(rows, asked);
+    if (!asked) { const rem = rememberedMapping(layout.signature); if (rem) layout = detectLayout(rows, rem); }
+    const { items, problems } = tableItems(rows, layout, ctx, list);
+    const preview = previewItems(items, w, list, getBook, problems);
+    const previewId = keep({ by: w.id, items, src: 'file', signature: layout.signature, mapping: asked });
+    return NextResponse.json({ ok: true, previewId, preview, mode: layout.mode, columns: layout.mode === 'wide' ? layout.columns.map(c => ({ index: c.index, header: c.header, target: c.target })) : [] });
+  }
+  if (src === 'line' || src === 'photo') {
+    if (!d) return NextResponse.json({ error: 'Open the distributor first.' }, { status: 400 });
+    const text = String(b?.text || '').slice(0, 2000);
+    const extra: { text: string }[] = [];
+    let found: { kpi: string; v: number; raw: string }[] = [], month = ym, usedModel = false;
+    const context = `Distributor: ${d.name}. Month being scored: ${ym || 'not given'}.`;
+    if (src === 'line') {
+      if (text.trim().length < 3) return NextResponse.json({ error: 'Write what to load, for example: “Nov: 96% of target, pays in 38 days”.' }, { status: 400 });
+      const p = parseLine(text, ctx); found = p.items; month = p.ym || ym;
+      if (p.leftovers.length || !found.length) {
+        if (modelReady()) {
+          try { const r = await modelRead({ text, year: ctx.year, context }); usedModel = true; for (const it of r.items) if (!found.some(x => x.kpi === it.kpi)) found.push(it); month = month || r.ym; if (r.unclear) extra.push({ text: `The Brain could not place: ${r.unclear}` }); }
+          catch (e: any) { extra.push({ text: `The Brain model did not answer (${String(e?.message || e).slice(0, 120)}). Only what was understood by words is shown.` }); }
+        } else for (const l of p.leftovers) extra.push({ text: `Not understood: “${l.slice(0, 80)}”. Write it as KPI and number, for example “claims 1.5”.` });
+      }
+    } else {
+      const img = String(b?.image || '').replace(/^data:image\/[a-z]+;base64,/, '');
+      if (!img || img.length > 11_000_000) return NextResponse.json({ error: 'Send one photo of up to 8 MB.' }, { status: 400 });
+      if (!modelReady()) return NextResponse.json({ error: 'Reading photos needs the Brain model, which is not connected.' }, { status: 503 });
+      try { const r = await modelRead({ imageBase64: img, text, year: ctx.year, context }); usedModel = true; found = r.items; month = r.ym || ym; if (r.unclear) extra.push({ text: `The Brain could not read: ${r.unclear}` }); }
+      catch (e: any) { return NextResponse.json({ error: `The Brain could not read the photo: ${String(e?.message || e).slice(0, 160)}` }, { status: 502 }); }
+      extra.push({ text: 'Read from a photo: check each value before loading.' });
+    }
+    if (!month) return NextResponse.json({ error: 'Say which month, for example “Nov 2026”.' }, { status: 400 });
+    const items: Item[] = found.map(f => ({ row: 0, slug: d.slug, name: d.name, ym: month!, kpi: f.kpi, v: f.v, raw: f.raw }));
+    const preview = previewItems(items, w, list, getBook, extra);
+    const previewId = keep({ by: w.id, items, src: 'brain' });
+    return NextResponse.json({ ok: true, previewId, preview, usedModel, month });
+  }
+  return NextResponse.json({ error: 'Unknown source.' }, { status: 400 });
+}

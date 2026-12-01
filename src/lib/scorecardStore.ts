@@ -32,7 +32,7 @@ function readJson<T>(f: string): T | null { try { return JSON.parse(fs.readFileS
 
 // ---------------- historial ----------------
 
-export interface LogEntry { at: string; by: string; byId: string; action: 'value' | 'cause' | 'bonus' | 'close' | 'reopen' | 'create' | 'update' | 'assign' | 'plan' | 'link'; ym?: string; kpi?: string; from?: unknown; to?: unknown; src?: ValueSource; note?: string }
+export interface LogEntry { at: string; by: string; byId: string; action: 'value' | 'cause' | 'bonus' | 'close' | 'reopen' | 'create' | 'update' | 'assign' | 'plan' | 'link' | 'propose' | 'accept' | 'reject'; ym?: string; kpi?: string; from?: unknown; to?: unknown; src?: ValueSource; note?: string }
 function log(slug: string, e: Omit<LogEntry, 'at'> & { at?: string }) {
   const f = file('log', `${slug}.jsonl`);
   fs.mkdirSync(path.dirname(f), { recursive: true });
@@ -138,7 +138,11 @@ function editable(b: Book, ym: string) {
 }
 
 export interface ValueChange { kpi: string; v: unknown; note?: unknown }
-/** Guarda valores de un mes. v vacío borra el valor. status «pending» = lo propone el Cerebro y espera a que alguien lo acepte. */
+/**
+ * Guarda valores de un mes. v vacío borra el valor.
+ * status «pending» = lo propone el Cerebro, un agente o el correo: queda aparte (MonthRec.pending) y no cuenta hasta que alguien lo acepta.
+ * Un valor que una persona escribe a mano reemplaza la propuesta de ese indicador.
+ */
 export function setValues(slug: string, ym: string, changes: ValueChange[], by: Person, src: ValueSource = 'manual', status: 'ok' | 'pending' = 'ok'): Book {
   if (!getDistributor(slug)) throw new ScorecardError('Distributor not found.', 404);
   const b = getBook(slug); editable(b, ym);
@@ -146,17 +150,56 @@ export function setValues(slug: string, ym: string, changes: ValueChange[], by: 
   for (const c of changes.slice(0, 60)) {
     if (!KNOWN_KPIS.has(c.kpi)) continue;
     const v = cleanNumber(c.v);
+    if (v === null && c.v !== null && c.v !== '' && c.v !== undefined) throw new ScorecardError(`"${String(c.v).slice(0, 20)}" is not a number.`);
+    if (status === 'pending') {
+      if (v === null) continue;
+      const note = cleanText(c.note, 500) || undefined;
+      const cur = m.values[c.kpi];
+      if (cur && cur.v === v) { if (m.pending?.[c.kpi]) { delete m.pending[c.kpi]; n++; } continue; }
+      m.pending = { ...(m.pending || {}), [c.kpi]: { v, src, by: by.name, at, ...(note ? { note } : {}) } }; n++;
+      log(slug, { by: by.name, byId: by.id, action: 'propose', ym, kpi: c.kpi, from: cur?.v ?? null, to: v, src, note });
+      continue;
+    }
     const prev = m.values[c.kpi];
     const note = c.note === undefined ? prev?.note : cleanText(c.note, 500) || undefined;
-    if (v === null && c.v !== null && c.v !== '' && c.v !== undefined) throw new ScorecardError(`"${String(c.v).slice(0, 20)}" is not a number.`);
+    if (m.pending?.[c.kpi]) { delete m.pending[c.kpi]; n++; }
     if (v === null && !note) { if (prev) { delete m.values[c.kpi]; log(slug, { by: by.name, byId: by.id, action: 'value', ym, kpi: c.kpi, from: prev.v, to: null, src }); n++; } continue; }
-    if (prev && prev.v === v && prev.note === note && (prev.status || 'ok') === status) continue;
-    const cell: Cell = { v, src, by: by.name, at, ...(note ? { note } : {}), ...(status === 'pending' ? { status } : {}) };
+    if (prev && prev.v === v && prev.note === note && !prev.status) continue;
+    const cell: Cell = { v, src, by: by.name, at, ...(note ? { note } : {}) };
     m.values[c.kpi] = cell; n++;
     log(slug, { by: by.name, byId: by.id, action: 'value', ym, kpi: c.kpi, from: prev?.v ?? null, to: v, src, note: note && note !== prev?.note ? note : undefined });
   }
+  if (m.pending && !Object.keys(m.pending).length) delete m.pending;
   if (n) saveBook(b);
   return b;
+}
+
+/** Acepta propuestas (todas o las de esos indicadores): pasan a contar, con quién las propuso y quién las aceptó. */
+export function acceptPending(slug: string, ym: string, kpis: string[] | null, by: Person): { book: Book; accepted: number } {
+  const b = getBook(slug); editable(b, ym);
+  const m = month(b, ym); const at = new Date().toISOString(); let accepted = 0;
+  for (const [k, c] of Object.entries(m.pending || {})) {
+    if (kpis && !kpis.includes(k)) continue;
+    const prev = m.values[k];
+    m.values[k] = { v: c.v, src: c.src, by: c.by, at, note: [c.note, `accepted by ${by.name}`].filter(Boolean).join(' · ') };
+    delete m.pending![k]; accepted++;
+    log(slug, { by: by.name, byId: by.id, action: 'accept', ym, kpi: k, from: prev?.v ?? null, to: c.v, src: c.src, note: `proposed by ${c.by}` });
+  }
+  if (m.pending && !Object.keys(m.pending).length) delete m.pending;
+  if (accepted) saveBook(b);
+  return { book: b, accepted };
+}
+export function rejectPending(slug: string, ym: string, kpis: string[] | null, by: Person): { book: Book; rejected: number } {
+  const b = getBook(slug); editable(b, ym);
+  const m = month(b, ym); let rejected = 0;
+  for (const [k, c] of Object.entries(m.pending || {})) {
+    if (kpis && !kpis.includes(k)) continue;
+    delete m.pending![k]; rejected++;
+    log(slug, { by: by.name, byId: by.id, action: 'reject', ym, kpi: k, to: c.v, src: c.src, note: `proposed by ${c.by}` });
+  }
+  if (m.pending && !Object.keys(m.pending).length) delete m.pending;
+  if (rejected) saveBook(b);
+  return { book: b, rejected };
 }
 
 export function setCause(slug: string, ym: string, kpi: string, reason: unknown, by: Person): Book {
@@ -182,7 +225,7 @@ export function setBonus(slug: string, ym: string, pts: unknown, reason: unknown
 export function closeMonth(slug: string, ym: string, by: Person): Book {
   const b = getBook(slug); editable(b, ym);
   const m = month(b, ym);
-  if (Object.values(m.values).some(c => c.status === 'pending')) throw new ScorecardError('Accept or reject the proposed values before closing the month.', 409);
+  if (Object.keys(m.pending || {}).length || Object.values(m.values).some(c => c.status === 'pending')) throw new ScorecardError('Accept or reject the proposed values before closing the month.', 409);
   m.closed = { by: by.name, at: new Date().toISOString(), formula: `${SMJ.id}@${SMJ.version}` };
   saveBook(b); log(slug, { by: by.name, byId: by.id, action: 'close', ym });
   return b;
@@ -219,7 +262,7 @@ export function alertsFor(w: Who, now = new Date()): ScorecardAlerts {
     const b = getBook(d.slug);
     if (!isActive(b, month)) out.toScore++;
     else if (!b.months[month]?.closed) out.toClose++;
-    for (const m of [month, ymOf(now)]) out.toAccept += Object.values(b.months[m]?.values || {}).filter(c => c.status === 'pending').length;
+    for (const m of [month, ymOf(now)]) out.toAccept += Object.keys(b.months[m]?.pending || {}).length + Object.values(b.months[m]?.values || {}).filter(c => c.status === 'pending').length;
     const last = isActive(b, ymOf(now)) ? ymOf(now) : month;
     const p = prevActive(b, last);
     if (isActive(b, last) && p) {

@@ -13,19 +13,15 @@ import { withChange } from './journal';
 import { accessTo, defaultLevelFor } from './privacy';
 import { getAccount, isLocalId } from './localAccounts';
 import { brainIdForAccount } from './brains';
-import { Book, Distributor, Person, SMJ, Who, focus, scoreMonth, trend } from './scorecard';
+import { Book, Distributor, Person, SMJ, Who, coreName, focus, scoreMonth, trend } from './scorecard';
 
 const PRIMARY = 'hb';
 const CLIENT_TYPES = new Set(['customer', 'client', 'client_group', 'channel', 'operator', 'listing']);
 
 // ---------------- encontrar la ficha ----------------
 
-const LEGAL = /\b(inc|ltd|limited|llc|llp|sa|s a|co|corp|corporation|bv|plc|the|international|trading|distributors?|enterprises|agencies|wholesale|imports?|company)\b/g;
-/** Nombre en forma comparable: sin «Distributor:», sin paréntesis, sin acentos, sin sufijos legales. */
-export function core(name: unknown): string {
-  return String(name || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
-    .replace(/^distributor\s*[:\-]\s*/, '').replace(/\([^)]*\)/g, ' ').replace(/[^a-z0-9 ]+/g, ' ').replace(LEGAL, ' ').replace(/\s+/g, ' ').trim();
-}
+/** Nombre en forma comparable (ver coreName en scorecard.ts). */
+export const core = coreName;
 const names = (n: BrainNode): string[] => {
   const fm = n.frontmatter || {};
   const al = Array.isArray(fm.aliases) ? fm.aliases : typeof fm.aliases === 'string' ? [fm.aliases] : [];

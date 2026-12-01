@@ -89,7 +89,7 @@ export default function ScorecardPage() {
 
   if (!ready) return <Shell L={L}><p className="text-sm text-slate-500">{L('Cargando…', 'Loading…')}</p></Shell>;
   if (slug) return <DistributorPage slug={slug} ym={ym} setYm={setYm} tab={tab} setTab={setTab} back={() => { setSlug(''); setTab('overview'); }} L={L} locale={locale} />;
-  return <HomePage view={view} setView={setView} ym={ym} setYm={setYm} open={s => { setSlug(s); setTab('overview'); }} L={L} locale={locale} />;
+  return <HomePage view={view} setView={setView} ym={ym} setYm={setYm} open={(s, t) => { setSlug(s); setTab(t || 'overview'); }} L={L} locale={locale} />;
 }
 
 function Shell({ children, L, compact }: { children: React.ReactNode; L: (es: string, en: string) => string; compact?: boolean }) {
@@ -103,10 +103,11 @@ function Shell({ children, L, compact }: { children: React.ReactNode; L: (es: st
 
 /* ---------------- inicio ---------------- */
 
-function HomePage({ view, setView, ym, setYm, open, L, locale }: { view: View | ''; setView: (v: View) => void; ym: string; setYm: (m: string) => void; open: (slug: string) => void; L: (es: string, en: string) => string; locale: string }) {
+function HomePage({ view, setView, ym, setYm, open, L, locale }: { view: View | ''; setView: (v: View) => void; ym: string; setYm: (m: string) => void; open: (slug: string, tab?: Tab) => void; L: (es: string, en: string) => string; locale: string }) {
   const [data, setData] = useState<HomeData | null>(null);
   const [error, setError] = useState('');
   const [adding, setAdding] = useState(false);
+  const [loading, setLoading] = useState(false);
   const load = useCallback(async () => {
     const q = new URLSearchParams(); if (view) q.set('view', view); if (ym) q.set('ym', ym);
     const r = await fetch(`/api/scorecard?${q}`, { cache: 'no-store' }); const d = await r.json().catch(() => ({}));
@@ -130,10 +131,13 @@ function HomePage({ view, setView, ym, setYm, open, L, locale }: { view: View | 
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <MonthPicker ym={data.ym} onChange={setYm} locale={locale} />
+          {data.me.canWrite && <a className={ghost} href={`/api/scorecard?template=mine&view=${data.view}&ym=${data.ym}`}>{L('Bajar plantilla', 'Download template')}</a>}
+          {data.me.canWrite && <button type="button" className={ghost} onClick={() => setLoading(a => !a)}>{L('Cargar datos', 'Load data')}</button>}
           {data.me.canWrite && <button type="button" className={btn} onClick={() => setAdding(a => !a)}>{L('+ Nuevo distribuidor', '+ New distributor')}</button>}
         </div>
       </div>
 
+      {loading && <LoadPanel ym={data.ym} onDone={() => load()} L={L} locale={locale} />}
       {adding && <NewDistributor regions={data.regions} fromBrain={data.fromBrain || []} L={L} onDone={s => { setAdding(false); open(s); }} onCancel={() => setAdding(false)} />}
 
       <div className="grid gap-3 sm:grid-cols-3">
@@ -150,7 +154,8 @@ function HomePage({ view, setView, ym, setYm, open, L, locale }: { view: View | 
         <div className={card}>
           <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{L('Por aceptar', 'To accept')}</p>
           <p className="mt-2 text-3xl font-bold text-slate-900">{pending}</p>
-          <p className="mt-1 text-xs text-slate-500">{L('Valores que propone el Cerebro y esperan a una persona.', 'Values the Brain proposes, waiting for a person.')}</p>
+          {pending > 0 ? <div className="mt-1 flex flex-wrap gap-1.5">{data.rows.filter(r => r.pending > 0).map(r => <button key={r.slug} type="button" className="text-xs font-semibold text-[#0a3fbf]" onClick={() => open(r.slug, 'score')}>{r.short} ({r.pending})</button>)}</div>
+            : <p className="mt-1 text-xs text-slate-500">{L('Valores que propone el Cerebro y esperan a una persona.', 'Values the Brain proposes, waiting for a person.')}</p>}
         </div>
       </div>
 
@@ -305,7 +310,7 @@ function DistributorPage({ slug, ym, setYm, tab, setTab, back, L, locale }: { sl
       {msg && <p className={`text-sm ${msg.ok ? 'text-emerald-700' : 'text-rose-700'}`}>{msg.text}</p>}
 
       {tab === 'overview' && <Overview data={data} ms={saved} post={post} busy={busy} L={L} locale={locale} />}
-      {tab === 'score' && <ScoreTab data={data} ms={ms} edits={edits} setEdits={setEdits} post={post} busy={busy} L={L} locale={locale} />}
+      {tab === 'score' && <ScoreTab data={data} ms={ms} edits={edits} setEdits={setEdits} post={post} reload={load} busy={busy} L={L} locale={locale} />}
       {tab === 'followup' && <FollowUp data={data} post={post} busy={busy} L={L} locale={locale} />}
 
       {tab === 'score' && data.canEdit && (
@@ -415,6 +420,138 @@ function TrendChart({ book, d, year, locale }: { book: Book; d: Distributor; yea
   );
 }
 
+/* ---------------- Propuestas por aceptar ---------------- */
+
+function Proposals({ data, post, busy, L }: { data: DistData; post: Post; busy: boolean; L: (es: string, en: string) => string }) {
+  const m = data.book.months[data.ym];
+  const list = Object.entries(m?.pending || {});
+  if (!list.length) return null;
+  return (
+    <section className="rounded-2xl border border-amber-300 bg-amber-50 p-4">
+      <div className="flex flex-wrap items-baseline gap-2">
+        <h3 className="text-sm font-semibold text-amber-900">{L(`Se proponen ${list.length} valores`, `${list.length} proposed values`)}</h3>
+        <span className="text-xs text-amber-800">{L('No cuentan en la nota hasta que los aceptas.', 'They don’t count until you accept them.')}</span>
+        {data.canEdit && <span className="ml-auto flex gap-2"><button type="button" className={btn} disabled={busy} onClick={() => post({ action: 'accept' }, L('Aceptados.', 'Accepted.'))}>{L('Aceptar todos', 'Accept all')}</button><button type="button" className={ghost} disabled={busy} onClick={() => post({ action: 'reject' }, L('Rechazados.', 'Rejected.'))}>{L('Rechazar todos', 'Reject all')}</button></span>}
+      </div>
+      <ul className="mt-2 divide-y divide-amber-200 text-sm">
+        {list.map(([k, c]) => (
+          <li key={k} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
+            <span className="min-w-0 flex-1 font-semibold text-slate-800">{kpiName(k)}</span>
+            <span className="font-mono text-slate-500">{fmt(m?.values?.[k]?.v ?? null)}</span><span className="text-slate-400">→</span><span className="font-mono font-semibold text-slate-900">{fmt(c.v)}</span>
+            <span className="text-xs text-slate-600">{c.src} · {c.by}{c.note ? ` · “${c.note}”` : ''}</span>
+            {data.canEdit && <span className="flex gap-2 text-xs font-semibold"><button type="button" className="text-emerald-700" disabled={busy} onClick={() => post({ action: 'accept', kpis: [k] }, L('Aceptado.', 'Accepted.'))}>{L('Aceptar', 'Accept')}</button><button type="button" className="text-rose-700" disabled={busy} onClick={() => post({ action: 'reject', kpis: [k] }, L('Rechazado.', 'Rejected.'))}>{L('Rechazar', 'Reject')}</button></span>}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/* ---------------- Cargar datos ---------------- */
+
+type Change = { slug: string; name: string; ym: string; kpi: string; kpiName: string; unit: string; from: number | null; to: number | null; row?: number };
+type PreviewData = { previewId: string; preview: { changes: Change[]; unchanged: number; problems: { row?: number; text: string }[]; distributors: number; months: string[] }; columns?: { index: number; header: string; target: string }[]; usedModel?: boolean };
+type LoadMode = 'line' | 'paste' | 'file' | 'photo';
+const TARGETS: [string, string][] = [['ignore', '— ignore —'], ['distributor', 'Distributor'], ['month', 'Month'], ...[...SMJ.kpis, ORIGINAL.kpis.find(k => k.id === 'pay')!].map(k => [`kpi:${k.id}`, k.name] as [string, string])];
+const toBase64 = (blob: Blob) => new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).replace(/^data:[^;]*;base64,/, '')); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
+async function shrinkPhoto(file: File): Promise<Blob> {
+  if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 400_000) return file;
+  try { const bmp = await createImageBitmap(file); const k = Math.min(1, 1800 / Math.max(bmp.width, bmp.height)); const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k); c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height); const out: Blob | null = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85)); return out && out.size < file.size ? out : file; } catch { return file; }
+}
+
+function LoadPanel({ d, ym, onDone, L, locale }: { d?: string; ym: string; onDone: () => void; L: (es: string, en: string) => string; locale: string }) {
+  const modes: [LoadMode, string][] = d ? [['line', L('Dile al Cerebro', 'Tell the Brain')], ['paste', L('Pegar de Excel', 'Paste from Excel')], ['file', L('Subir Excel o CSV', 'Upload Excel or CSV')], ['photo', L('Foto', 'Photo')]] : [['paste', L('Pegar de Excel', 'Paste from Excel')], ['file', L('Subir Excel o CSV', 'Upload Excel or CSV')]];
+  const [mode, setMode] = useState<LoadMode>(modes[0][0]);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [pv, setPv] = useState<PreviewData | null>(null);
+  const [req, setReq] = useState<Record<string, unknown> | null>(null);
+  const [mapping, setMapping] = useState<Record<string, string>>({});
+  const reset = () => { setPv(null); setReq(null); setMapping({}); };
+  async function preview(body: Record<string, unknown>) {
+    setBusy(true); setMsg(null);
+    try {
+      const r = await fetch('/api/scorecard', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'loadPreview', d, ym, ...body }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { setMsg({ ok: false, text: j.error || L('No se pudo leer.', 'Could not read it.') }); setPv(null); return; }
+      setPv(j); setReq(body);
+    } finally { setBusy(false); }
+  }
+  async function apply() {
+    if (!pv) return; setBusy(true);
+    const r = await fetch('/api/scorecard', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'loadApply', previewId: pv.previewId }) });
+    const j = await r.json().catch(() => ({})); setBusy(false);
+    if (!r.ok) { setMsg({ ok: false, text: j.error || L('No se pudo guardar.', 'Could not save.') }); return; }
+    setMsg({ ok: true, text: L(`Cargados ${j.saved} valores.`, `Loaded ${j.saved} values.`) }); reset(); setText(''); onDone();
+  }
+  const remap = (index: number, target: string) => { const m = { ...mapping, ...Object.fromEntries((pv?.columns || []).map(c => [String(c.index), mapping[String(c.index)] || c.target])), [String(index)]: target }; setMapping(m); if (req) preview({ ...req, mapping: m }); };
+  const ch = pv?.preview.changes || [];
+  return (
+    <section className={card}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="mr-2 text-sm font-semibold text-slate-900">{L('Cargar datos', 'Load data')}</h3>
+        {modes.map(([m, label]) => <button key={m} type="button" onClick={() => { setMode(m); reset(); setMsg(null); }} className={`rounded-full border px-3 py-1.5 text-xs font-semibold ${mode === m ? 'border-[#0a3fbf] bg-[#0a3fbf] text-white' : 'border-[#dbe4f3] bg-white text-slate-700'}`}>{label}</button>)}
+        <span className="ml-auto flex flex-wrap gap-3 text-xs font-semibold">
+          <a className="text-[#0a3fbf]" href={`/api/scorecard?template=mine&view=portfolio&ym=${ym}`}>{L('Bajar plantilla', 'Download template')}</a>
+          {d && <a className="text-[#0a3fbf]" href={`/api/scorecard?template=distributor&d=${d}&ym=${ym}`}>{L('Plantilla para el distribuidor', 'Template for the distributor')}</a>}
+        </span>
+      </div>
+      <div className="mt-3">
+        {mode === 'line' && (
+          <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); preview({ source: 'line', text }); }}>
+            <input className={`${input} min-w-[240px] flex-1`} value={text} onChange={e => setText(e.target.value)} aria-label="Tell the Brain" placeholder={L('Ej.: noviembre: 96% de la meta, paga a 38 días, corrige reclamos a 1.5', 'E.g. November: 96% of target, pays in 38 days, change claims to 1.5')} />
+            <button className={btn} disabled={busy || text.trim().length < 3}>{busy ? L('Leyendo…', 'Reading…') : L('Ver qué carga', 'See what it loads')}</button>
+          </form>
+        )}
+        {mode === 'paste' && (
+          <div className="space-y-2">
+            <textarea className={`${input} h-28 font-mono text-xs`} value={text} onChange={e => setText(e.target.value)} aria-label="Paste" placeholder={L('Copia las celdas en Excel (con los encabezados) y pégalas aquí.', 'Copy the cells in Excel (with the headers) and paste them here.')} />
+            <button type="button" className={btn} disabled={busy || !text.trim()} onClick={() => preview({ source: 'paste', text })}>{busy ? L('Leyendo…', 'Reading…') : L('Ver qué carga', 'See what it loads')}</button>
+          </div>
+        )}
+        {mode === 'file' && (
+          <label className="flex cursor-pointer flex-wrap items-center gap-3 text-sm text-slate-700">
+            <input type="file" accept=".xlsx,.csv,text/csv" className="text-sm" disabled={busy} onChange={async e => { const f = e.target.files?.[0]; e.target.value = ''; if (!f) return; if (f.size > 15 * 1024 * 1024) { setMsg({ ok: false, text: L('El archivo pasa de 15 MB.', 'The file is larger than 15 MB.') }); return; } preview({ source: 'file', file: await toBase64(f), fileName: f.name }); }} />
+            <span className="text-xs text-slate-500">{L('La plantilla, o cualquier Excel o CSV con encabezados.', 'The template, or any Excel or CSV with headers.')}</span>
+          </label>
+        )}
+        {mode === 'photo' && (
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            <input className={`${input} min-w-[200px] flex-1`} value={text} onChange={e => setText(e.target.value)} placeholder={L('Nota opcional (por ejemplo, «es el reporte de noviembre»)', 'Optional note (for example, “this is the November report”)')} aria-label="Note" />
+            <label className={`${btn} cursor-pointer`}>{busy ? L('Leyendo…', 'Reading…') : L('Elegir foto', 'Choose photo')}<input type="file" accept="image/*" className="hidden" disabled={busy} onChange={async e => { const f = e.target.files?.[0]; e.target.value = ''; if (!f) return; preview({ source: 'photo', image: await toBase64(await shrinkPhoto(f)), text }); }} /></label>
+            <span className="w-full text-xs text-slate-500">{L('El Cerebro lee la foto una vez. Revisa cada valor antes de cargar.', 'The Brain reads the photo once. Check each value before loading.')}</span>
+          </div>
+        )}
+      </div>
+      {msg && <p className={`mt-2 text-sm ${msg.ok ? 'text-emerald-700' : 'text-rose-700'}`}>{msg.text}</p>}
+      {pv && (
+        <div className="mt-4 space-y-3 border-t border-[#eef2f9] pt-3">
+          {!!pv.columns?.length && (
+            <details className="text-xs" open={!ch.length}>
+              <summary className="cursor-pointer font-semibold text-slate-700">{L('Qué es cada columna', 'What each column is')}</summary>
+              <div className="mt-2 grid gap-2 sm:grid-cols-3">{pv.columns.map(c => <label key={c.index} className="flex items-center gap-2"><span className="w-32 truncate text-slate-600" title={c.header}>{c.header || `#${c.index + 1}`}</span><select className="min-w-0 flex-1 rounded-lg border border-[#dbe4f3] bg-white px-2 py-1" value={mapping[String(c.index)] || c.target} onChange={e => remap(c.index, e.target.value)}>{TARGETS.map(([v, n]) => <option key={v} value={v}>{n}</option>)}</select></label>)}</div>
+              <p className="mt-1 text-slate-500">{L('La app recuerda lo que elijas para la próxima vez.', 'The app remembers your choice for next time.')}</p>
+            </details>
+          )}
+          <p className="text-sm font-semibold text-slate-900">{ch.length ? L(`Esto voy a cargar: ${ch.length} valores`, `This is what will load: ${ch.length} values`) : L('No hay nada nuevo que cargar.', 'There is nothing new to load.')}{pv.preview.unchanged ? <span className="font-normal text-slate-500"> · {pv.preview.unchanged} {L('ya estaban igual', 'already the same')}</span> : null}{pv.usedModel && <span className="font-normal text-slate-500"> · {L('leído por el Cerebro', 'read by the Brain')}</span>}</p>
+          {ch.length > 0 && (
+            <div className="max-h-80 overflow-auto rounded-xl border border-[#eef2f9]">
+              <table className="w-full text-sm"><thead><tr className="text-left text-[11px] uppercase tracking-wide text-slate-500"><th className="px-3 py-2">{L('Distribuidor', 'Distributor')}</th><th className="px-2 py-2">{L('Mes', 'Month')}</th><th className="px-2 py-2">KPI</th><th className="px-2 py-2 text-right">{L('Ahora', 'Now')}</th><th className="px-3 py-2 text-right">{L('Nuevo', 'New')}</th></tr></thead>
+                <tbody>{ch.map((c, i) => <tr key={i} className="border-t border-[#eef2f9]"><td className="px-3 py-1.5 text-slate-800">{c.name}</td><td className="px-2 py-1.5 text-slate-600">{monthName(c.ym, locale, 'short')} {c.ym.slice(0, 4)}</td><td className="px-2 py-1.5 text-slate-800">{c.kpiName}</td><td className="px-2 py-1.5 text-right font-mono text-slate-500">{fmt(c.from)}</td><td className="px-3 py-1.5 text-right font-mono font-semibold text-slate-900">{fmt(c.to)}</td></tr>)}</tbody></table>
+            </div>
+          )}
+          {pv.preview.problems.length > 0 && <ul className="space-y-1 text-xs text-amber-800">{pv.preview.problems.map((p, i) => <li key={i}>⚠ {p.row ? `${L('Fila', 'Row')} ${p.row}: ` : ''}{p.text}</li>)}</ul>}
+          <div className="flex gap-2">
+            <button type="button" className={btn} disabled={busy || !ch.length} onClick={apply}>{L(`Cargar ${ch.length} valores`, `Load ${ch.length} values`)}</button>
+            <button type="button" className={ghost} onClick={reset}>{L('Cancelar', 'Cancel')}</button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 /* ---------------- Ficha del Cerebro ---------------- */
 
 function BrainCard({ data, post, busy, L, locale }: { data: DistData; post: Post; busy: boolean; L: (es: string, en: string) => string; locale: string }) {
@@ -517,12 +654,14 @@ function ActionPlan({ data, post, busy, L, locale }: { data: DistData; post: Pos
 
 /* ---------------- Score ---------------- */
 
-function ScoreTab({ data, ms, edits, setEdits, post, busy, L, locale }: { data: DistData; ms: MonthScore; edits: Record<string, string>; setEdits: React.Dispatch<React.SetStateAction<Record<string, string>>>; post: (b: Record<string, unknown>, ok?: string) => Promise<boolean>; busy: boolean; L: (es: string, en: string) => string; locale: string }) {
+function ScoreTab({ data, ms, edits, setEdits, post, reload, busy, L, locale }: { data: DistData; ms: MonthScore; edits: Record<string, string>; setEdits: React.Dispatch<React.SetStateAction<Record<string, string>>>; post: Post; reload: () => void; busy: boolean; L: (es: string, en: string) => string; locale: string }) {
   const m = data.book.months[data.ym];
   const closed = m?.closed;
   const ro = !data.canEdit || !!closed;
   return (
     <div className="space-y-4">
+      <Proposals data={data} post={post} busy={busy} L={L} />
+      {data.canEdit && !closed && <LoadPanel d={data.distributor.slug} ym={data.ym} onDone={reload} L={L} locale={locale} />}
       {closed && <div className={`${card} flex flex-wrap items-center gap-3 text-sm`}><span>✓ {L('Mes cerrado por', 'Month closed by')} <b>{closed.by}</b> · {new Date(closed.at).toLocaleDateString(locale)}</span>{data.canEdit && <button type="button" className={`${ghost} ml-auto`} disabled={busy} onClick={() => post({ action: 'reopen' }, L('Mes reabierto.', 'Month reopened.'))}>{L('Reabrir', 'Reopen')}</button>}</div>}
       {!data.canEdit && <div className={`${card} text-sm text-slate-600`}>{L('Solo lectura: lo cambian el dueño, el responsable o gerencia.', 'Read only: the owner, the responsible person or management can change it.')}</div>}
       {SMJ.groups.map(g => {

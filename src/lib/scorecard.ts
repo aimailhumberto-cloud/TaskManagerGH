@@ -149,6 +149,8 @@ export const VALUE_SOURCES: ValueSource[] = ['manual', 'original', 'brain', 'age
 export interface Cell { v: number | null; src: ValueSource; by: string; at: string; note?: string; status?: 'ok' | 'pending' }
 export interface MonthRec {
   values: Record<string, Cell>;
+  /** Propuestas (del Cerebro, un agente, el correo…) que esperan a una persona. No cuentan en la nota hasta aceptarlas. */
+  pending?: Record<string, Cell>;
   causes?: Record<string, string>;
   bonus?: { pts: number; reason: string; by: string; at: string } | null;
   closed?: { by: string; at: string; formula: string } | null;
@@ -202,7 +204,7 @@ const usable = (c: Cell | undefined): c is Cell => !!c && c.status !== 'pending'
 export function effective(book: Book | null, k: Kpi, ym: string, d?: Pick<Distributor, 'paymentTerms'> | null): Effective {
   const months = book?.months || {};
   const own = months[ym]?.values?.[k.id];
-  const pending = own && own.status === 'pending' ? own : null;
+  const pending = months[ym]?.pending?.[k.id] || (own && own.status === 'pending' ? own : null);
   const hit = (m: string): Effective | null => { const c = months[m]?.values?.[k.id]; return usable(c) ? { v: c.v, from: m, carried: m !== ym, derived: false, pending, cell: c } : null; };
   let found: Effective | null = hit(ym);
   if (!found && k.freq === 'quarterly') {
@@ -260,7 +262,7 @@ export function scoreMonth(book: Book | null, ym: string, f: Formula = SMJ, d?: 
   return {
     ym, formula: formulaKey(f), active, closed: !!m?.closed, score, base: base === null ? null : round1(base), grade: letter(score), bonus, groups, kpis,
     filled: kpis.filter(r => !r.missing).length, total: kpis.length, coverage: totalW ? round1((filledW / totalW) * 100) : 0,
-    pendingCount: kpis.filter(r => r.pending).length,
+    pendingCount: Object.keys(m?.pending || {}).length + Object.values(m?.values || {}).filter(c => c.status === 'pending').length,
   };
 }
 
@@ -335,3 +337,10 @@ export function cleanNumber(v: unknown, min = -1e6, max = 1e7): number | null {
 }
 export const slugify = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
 export const isSlug = (v: unknown): v is string => typeof v === 'string' && /^[a-z0-9][a-z0-9-]{1,60}$/.test(v);
+
+const LEGAL = /\b(inc|ltd|limited|llc|llp|sa|s a|co|corp|corporation|bv|plc|the|international|trading|distributors?|enterprises|agencies|wholesale|imports?|company)\b/g;
+/** Nombre en forma comparable: sin «Distributor:», sin paréntesis, sin acentos, sin sufijos legales. */
+export function coreName(name: unknown): string {
+  return String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/^distributor\s*[:\-]\s*/, '').replace(/\([^)]*\)/g, ' ').replace(/[^a-z0-9 ]+/g, ' ').replace(LEGAL, ' ').replace(/\s+/g, ' ').trim();
+}

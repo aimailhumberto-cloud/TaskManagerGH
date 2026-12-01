@@ -4,7 +4,7 @@ import { rescueToolCalls } from './rescate';
  * OLLAMA_HOST permite apuntar a otro servidor compatible (pruebas). La nube de Ollama no garantiza formato de
  * salida, por eso el plan viaja como llamadas a herramientas y la app lo revisa siempre.
  */
-export interface ChatMessage { role: 'system' | 'user' | 'assistant' | 'tool'; content: string; tool_calls?: ToolCall[]; tool_name?: string }
+export interface ChatMessage { role: 'system' | 'user' | 'assistant' | 'tool'; content: string; tool_calls?: ToolCall[]; tool_name?: string; /** Fotos en base64 (sin «data:»), para modelos que ven imágenes. */ images?: string[] }
 export interface ToolCall { function: { name: string; arguments: Record<string, unknown> | string } }
 export interface ToolDef { type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }
 export interface ChatResult { content: string; toolCalls: { name: string; args: Record<string, unknown> }[]; model: string; inputTokens: number; outputTokens: number; ms: number }
