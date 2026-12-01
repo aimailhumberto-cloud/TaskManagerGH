@@ -64,7 +64,7 @@
     "test:motor-eventos": "tsx scripts/test-motor-eventos.ts",
     "test:imagenes-agente": "tsx scripts/test-imagenes-agente.ts",
     "test:store-check": "tsx scripts/test-store-check.ts",
-    "test:scorecard": "tsx scripts/test-scorecard.ts && tsx scripts/test-scorecard-brain.ts && tsx scripts/test-scorecard-load.ts && tsx scripts/test-scorecard-agent.ts && tsx scripts/test-scorecard-structure.ts",
+    "test:scorecard": "tsx scripts/test-scorecard.ts && tsx scripts/test-scorecard-brain.ts && tsx scripts/test-scorecard-load.ts && tsx scripts/test-scorecard-agent.ts && tsx scripts/test-scorecard-structure.ts && tsx scripts/test-xlsx-style.ts",
     "banco:scorecard": "tsx scripts/scorecard-banco.ts",
     "test:conexiones": "tsx scripts/test-connections.ts",
     "test:rescate": "tsx scripts/test-rescate.ts",

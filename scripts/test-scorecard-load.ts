@@ -77,17 +77,51 @@ async function main() {
   const r = Ld.applyChanges(pv.changes, hb, 'file', D.setValues);
   t('F5 guarda lo de la vista previa; un mes que se cerró entretanto se salta y se avisa', r.saved === pv.changes.filter(c => c.slug !== 'lumnat-distributors-ltd').length && r.failed.some(f => /closed/.test(f.text)) && D.getBook(MW).months['2026-11'].values.vol.v === 96.5 && D.getBook(MW).months['2026-11'].values.vol.src === 'file');
 
-  // G. Plantilla de ida y vuelta
-  const buf = X.writeXlsx(Ld.templateSheets(list, '2026-11', D.getBook));
-  const rows = X.readXlsx(buf);
-  t('G1 la plantilla trae lo cargado', rows[0].includes('Volume vs target, YTD (%) [vol]') && rows.some(rw => rw[0] === 'Morgan Williams International Inc' && rw.includes('96.5')));
-  rows[1][rows[0].indexOf('Sell-out vs last year (%) [sellout]')] = '7';
-  rows[2][rows[0].indexOf('Inventory days at distributor (days) [invdays]')] = '45';
+  // G. Plantilla de ida y vuelta (con la franja de arriba, el logo y los estilos)
+  const now = new Date('2026-12-01T15:00:00Z');
+  const buf = X.writeXlsx(Ld.templateSheets(list, '2026-11', D.getBook, { now, for: 'HB' }));
+  const rows = X.readXlsx(buf); const L0 = Ld.detectLayout(rows); const H = L0.headerRow; const hdr = rows[H] || [];
+  t('G1 la plantilla trae lo cargado, con la tabla debajo de la franja', H === 4 && /Distributor Scorecard/.test(rows[0].join(' ')) && /November 2026/.test(rows[1].join(' ')) && /prepared for HB/.test(rows[1].join(' ')) && /1 Dec 2026/.test(rows[2].join(' '))
+    && hdr.includes('Volume vs target, YTD (%) [vol]') && rows.some(rw => rw[0] === 'Morgan Williams International Inc' && rw.includes('96.5')), JSON.stringify(rows.slice(0, 6)));
+  const parts = X.xlsxParts(buf); const sheet1 = parts.get('xl/worksheets/sheet1.xml')!.toString('utf8');
+  t('G1b el logo va adentro (dibujo, imagen y tipos)', parts.has('xl/media/image1.png') && X.pngSize(parts.get('xl/media/image1.png')) !== null && parts.has('xl/drawings/drawing1.xml') && /<drawing r:id="rId1"\/>/.test(sheet1) && /Extension="png"/.test(parts.get('[Content_Types].xml')!.toString()));
+  t('G1c sin cuadrícula, encabezado y distribuidor fijos, ayuda en cada indicador', /showGridLines="0"/.test(sheet1) && /xSplit="2" ySplit="5" topLeftCell="C6"/.test(sheet1) && (sheet1.match(/<dataValidation\b/g) || []).length === 21);
+  rows[H + 1][hdr.indexOf('Sell-out vs last year (%) [sellout]')] = '7';
+  rows[H + 2][hdr.indexOf('Inventory days at distributor (days) [invdays]')] = '45';
   const back = X.readXlsx(X.writeXlsx([{ name: 'S', rows }]));
   const L4 = Ld.detectLayout(back); const T4 = Ld.tableItems(back, L4, { year: 2026 }, list);
-  t('G2 se sube llena y la app sabe qué es cada columna', L4.columns.filter(c => c.target.startsWith('kpi:')).length === 21 && T4.items.some(i => i.kpi === 'sellout' && i.v === 7) && T4.items.some(i => i.kpi === 'invdays' && i.v === 45), String(L4.columns.filter(c => c.target.startsWith('kpi:')).length));
-  const dt = X.readXlsx(X.writeXlsx(Ld.distributorTemplate(D.getDistributor(MW)!, 2026, D.getBook(MW))));
-  t('G3 plantilla del distribuidor: 12 meses y 3 indicadores', dt.length === 13 && dt[0].length === 5 && dt[11][1] === '2026-11');
+  t('G2 se sube llena y la app sabe qué es cada columna', L4.headerRow === H && L4.columns.filter(c => c.target.startsWith('kpi:')).length === 21 && T4.items.some(i => i.kpi === 'sellout' && i.v === 7) && T4.items.some(i => i.kpi === 'invdays' && i.v === 45) && !T4.problems.length, String(L4.columns.filter(c => c.target.startsWith('kpi:')).length));
+  // Todos los indicadores de dos distribuidores, cada uno con su número: vuelven al distribuidor, mes e indicador correctos.
+  const ks = [...S.SMJ.kpis, Ld.kpiOf('pay')!];
+  const SX = 'satex-agencies-bv', PR = 'prime-distributors-ltd';
+  D.setValues(SX, '2026-08', ks.map((k, i) => ({ kpi: k.id, v: 10 + i })), hb); D.setValues(PR, '2026-08', ks.map((k, i) => ({ kpi: k.id, v: 50.5 + i })), hb);
+  const fullBuf = X.writeXlsx(Ld.templateSheets(list, '2026-08', D.getBook, { now }));
+  const full = X.readXlsx(fullBuf); const L6 = Ld.detectLayout(full); const T6 = Ld.tableItems(full, L6, { year: 2026 }, list);
+  const want6 = ks.flatMap((k, i) => [{ slug: SX, kpi: k.id, v: 10 + i }, { slug: PR, kpi: k.id, v: 50.5 + i }]);
+  t('G2b ida y vuelta de la plantilla con estilos: cada valor vuelve a su lugar', T6.items.length === want6.length && want6.every(w => T6.items.some(i => i.slug === w.slug && i.kpi === w.kpi && i.v === w.v && i.ym === '2026-08')) && !T6.problems.length, JSON.stringify({ n: T6.items.length, p: T6.problems.slice(0, 3) }));
+  t('G2c encabezados exactos «Nombre (unidad) [id]», uno por indicador', ks.every(k => full[L6.headerRow].filter(h => h === Ld.headerOf(k)).length === 1));
+  // Como la guarda Excel: textos compartidos y una fila vacía con alto propio escrita como <row …/>.
+  const p7 = X.xlsxParts(fullBuf); const sst: string[] = [];
+  let sx7 = p7.get('xl/worksheets/sheet1.xml')!.toString('utf8').replace(/<c r="([A-Z]+\d+)" t="inlineStr"((?: s="\d+")?)><is><t xml:space="preserve">([\s\S]*?)<\/t><\/is><\/c>/g, (_m, r, s, txt) => { sst.push(txt); return `<c r="${r}"${s} t="s"><v>${sst.length - 1}</v></c>`; });
+  sx7 = sx7.replace(/<row r="4"[^>]*>[\s\S]*?<\/row>/, '<row r="4" spans="1:23" ht="22" customHeight="1"/>').replace(/<row r="(\d+)"/g, '<row r="$1" spans="1:23"');
+  p7.set('xl/worksheets/sheet1.xml', Buffer.from(sx7)); p7.set('xl/sharedStrings.xml', Buffer.from(`<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${sst.length}" uniqueCount="${sst.length}">${sst.map(s => `<si><t xml:space="preserve">${s}</t></si>`).join('')}</sst>`));
+  const ex = X.readXlsx(X.xlsxFromParts(p7)); const L7 = Ld.detectLayout(ex); const T7 = Ld.tableItems(ex, L7, { year: 2026 }, list);
+  t('G2d guardada por Excel (textos compartidos, fila vacía <row/>) se lee igual', sst.length > 20 && !ex[3].length && L7.headerRow === 4 && T7.items.length === want6.length && !T7.problems.length, JSON.stringify({ h: L7.headerRow, n: T7.items.length, r3: ex[3] }));
+  const noLogo = X.xlsxParts(X.writeXlsx(Ld.templateSheets(list, '2026-08', D.getBook, { now, logo: null })));
+  t('G2e sin logo: sin dibujo, y la tabla igual', ![...noLogo.keys()].some(n => /drawing|media/.test(n)) && Ld.detectLayout(X.readXlsx(X.writeXlsx(Ld.templateSheets(list, '2026-08', D.getBook, { logo: null })))).headerRow === 4);
+
+  // Plantilla del distribuidor: lo que reporta él (fuente «distributor» en la fórmula SMJ), 12 meses, con la explicación arriba.
+  const dks = Ld.distributorKpis(); const SF = 'sunfoods-enterprises';
+  const dt = X.readXlsx(X.writeXlsx(Ld.distributorTemplate(D.getDistributor(MW)!, 2026, D.getBook(MW), { now }))); const L5 = Ld.detectLayout(dt);
+  t('G3 plantilla del distribuidor: todos los suyos y 12 meses', dks.length >= 3 && dks.every(k => k.source === 'distributor') && dks.length === S.SMJ.kpis.filter(k => k.source === 'distributor').length
+    && L5.headerRow === 7 && L5.columns.filter(c => c.target.startsWith('kpi:')).map(c => c.target.slice(4)).join() === dks.map(k => k.id).join() && dt.length === 20 && dt[18][1] === 'Nov 2026', JSON.stringify({ h: L5.headerRow, n: dt.length }));
+  const flat = dt.flat().join('\n');
+  t('G3b dice qué es cada dato, en qué unidad, cómo se califica y cómo devolverla', dks.every(k => flat.includes(k.desc) && flat.includes(S.scaleText(k))) && /Percent, as a number/.test(flat) && /Number of days/.test(flat) && /Email it back/.test(flat) && /Monthly report 2026/.test(flat));
+  for (let m = 1; m <= 12; m++) D.setValues(SF, `2026-${String(m).padStart(2, '0')}`, dks.map((k, i) => ({ kpi: k.id, v: m * 10 + i })), hb);
+  const sf = X.readXlsx(X.writeXlsx(Ld.distributorTemplate(D.getDistributor(SF)!, 2026, D.getBook(SF), { now })));
+  const T8 = Ld.tableItems(sf, Ld.detectLayout(sf), { year: 2026 }, list); const T9 = Ld.tableItems(sf, Ld.detectLayout(sf), { slug: SF, year: 2026 }, list);
+  const ok8 = (T: typeof T8) => T.items.length === 12 * dks.length && !T.problems.length && T.items.every(i => i.slug === SF && i.v === Number(i.ym!.slice(5)) * 10 + dks.findIndex(k => k.id === i.kpi));
+  t('G3c ida y vuelta del distribuidor: cada mes y cada dato en su lugar (también desde su página)', ok8(T8) && ok8(T9), JSON.stringify({ n: T8.items.length, p: T8.problems.slice(0, 3) }));
 
   // H. Columnas recordadas
   Ld.rememberMapping(L1.signature, { '5': 'kpi:claim', '9': 'nada' as any });

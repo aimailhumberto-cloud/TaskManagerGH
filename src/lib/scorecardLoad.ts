@@ -8,6 +8,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { Book, Distributor, Kpi, ORIGINAL, SMJ, ValueSource, Who, canEditDistributor, cleanNumber, cleanText, coreName, isYm, scaleText } from './scorecard';
+import { type Logo, type Sheet, type StyledCell, type Value, colName, pngSize } from './xlsx';
 
 // ---------------- indicadores por nombre ----------------
 
@@ -241,28 +242,156 @@ export function previewItems(items: Item[], w: Who, list: Distributor[], book: (
 const unitTag = (k: Kpi) => (k.unit === '%' ? '%' : k.unit === 'days' ? 'days' : 'pts');
 export const headerOf = (k: Kpi) => `${k.name} (${unitTag(k)}) [${k.id}]`;
 const FREQ: Record<string, string> = { monthly: 'Monthly', weekly: 'Weekly', quarterly: 'Quarterly', audit: 'Audit (valid 3 months)', semiannual: 'Every 6 months' };
-const TEMPLATE_KPIS = () => [...SMJ.kpis.filter(k => k.id !== 'paylate'), kpiOf('pay')!, kpiOf('paylate')!];
+/** Todos los de la fórmula SMJ, con «días de pago» junto a «días de atraso» (el atraso sale del pago y el plazo). */
+const TEMPLATE_KPIS = () => SMJ.kpis.flatMap(k => (k.id === 'paylate' ? [kpiOf('pay')!, k] : [k]));
+/** Lo que reporta el distribuidor: los indicadores de la fórmula SMJ con fuente «distributor». */
+export const distributorKpis = () => SMJ.kpis.filter(k => k.source === 'distributor');
+
+/** logo: null = sin logo (si no viene, se lee de public/brands). now: fecha de «Generated». for: a quién va. */
+export interface TemplateOptions { logo?: Logo | null; now?: Date; for?: string | null }
+type Row = (Value | StyledCell)[];
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTH_NAME = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+/** «Nov 2026» (parseMonth lo entiende al subirla). */
+const monthShort = (ym: string) => `${MON[Number(ym.slice(5)) - 1]} ${ym.slice(0, 4)}`;
+const monthLong = (ym: string) => `${MONTH_NAME[Number(ym.slice(5)) - 1]} ${ym.slice(0, 4)}`;
+/** Hoy en Panamá (UTC−5 todo el año): «1 Dec 2026». */
+const today = (d: Date = new Date()) => { const p = new Date(d.getTime() - 5 * 3600_000); return `${p.getUTCDate()} ${MON[p.getUTCMonth()]} ${p.getUTCFullYear()}`; };
+const groupName = (k: Kpi) => SMJ.groups.find(g => g.id === k.group)?.name || ORIGINAL.groups.find(g => g.id === k.group)?.name || k.group;
+/** Cómo se escribe el valor, con un ejemplo sacado de la escala. */
+function howToType(k: Kpi): string {
+  const ex = k.dir === 'range' ? Math.round((k.t[0] + k.t[1]) / 2) : k.t[1];
+  if (k.unit === '%') return `Percent, as a number: ${ex} means ${ex}%.${k.t.some(x => x < 0) ? ' Use a minus when it went down: -3 means -3%.' : ''}`;
+  return k.unit === 'days' ? `Number of days, e.g. ${ex}.` : `Points out of 100, e.g. ${ex}.`;
+}
+const tipOf = (k: Kpi, range: string) => ({ range, title: k.name, text: `${k.desc}\n${howToType(k)}\nGrade: ${scaleText(k)}`, number: true });
+/** Alto de fila para texto con ajuste: líneas que ocupa el texto más largo, según el ancho de su columna. */
+const fitHeight = (cells: { text: string; width: number }[], pt = 10, min = 18) =>
+  Math.round(Math.max(min, ...cells.map(c => Math.ceil(c.text.length / Math.max(4, c.width * (11 / pt) * 1.05)) * (pt * 1.35) + 8)));
+
+let logoCache: Logo | null = null;
+/** El logo de SMJ (public/brands/smjaleel-logo.png), 60 px de alto. Si no está, la plantilla sale sin logo. */
+function smjLogo(): Logo | null {
+  if (logoCache) return logoCache;
+  const roots = [process.cwd()];
+  try { roots.push(path.join(__dirname, '..', '..')); } catch { /* sin __dirname */ }
+  for (const root of roots) {
+    try {
+      const png = fs.readFileSync(path.join(root, 'public', 'brands', 'smjaleel-logo.png')); const sz = pngSize(png);
+      if (sz) { const height = 60; return (logoCache = { png, height, width: Math.round((sz.width * height) / sz.height), dx: 10, dy: 16 }); }
+    } catch { /* probar el siguiente */ }
+  }
+  return null;
+}
+const logoOf = (o: TemplateOptions) => (o.logo !== undefined ? o.logo : smjLogo());
+
+/**
+ * Franja de arriba: logo (en A), título, subtítulo y la línea con la fecha, con una raya azul debajo.
+ * Ojo: la fila de encabezados de la tabla tiene que quedar entre las 10 primeras (así la busca detectLayout).
+ */
+function band(logo: Logo | null, last: number, subtitle: string, meta: string) {
+  const c0 = logo ? 1 : 0;
+  const at = (cell: StyledCell): Row => [...Array<null>(c0).fill(null), cell];
+  const rule: Row = Array.from({ length: last + 1 }, (_, i) => ({ v: i === c0 ? meta : null, s: 'meta' as const }));
+  const rows: Row[] = [at({ v: 'S.M. Jaleel · Distributor Scorecard', s: 'title' }), at({ v: subtitle, s: 'subtitle' }), rule];
+  const merges = c0 < last ? [0, 1, 2].map(r => `${colName(c0)}${r + 1}:${colName(last)}${r + 1}`) : [];
+  return { rows, merges, heights: { 0: 36, 1: 20, 2: 24 } as Record<number, number> };
+}
 
 /** Plantilla para llenar: una fila por distribuidor, una columna por indicador, con lo que ya está cargado. */
-export function templateSheets(list: Distributor[], ym: string, book: (slug: string) => Book) {
-  const ks = TEMPLATE_KPIS();
-  const rows: (string | number | null)[][] = [['Distributor', 'Month', ...ks.map(headerOf)]];
-  for (const d of list) { const vals = book(d.slug).months[ym]?.values || {}; rows.push([d.name, ym, ...ks.map(k => vals[k.id]?.v ?? null)]); }
+export function templateSheets(list: Distributor[], ym: string, book: (slug: string) => Book, opts: TemplateOptions = {}): Sheet[] {
+  const ks = TEMPLATE_KPIS(); const last = ks.length + 1; const logo = logoOf(opts);
+  const b = band(logo, last, `Monthly scorecard · ${monthLong(ym)} · ${list.length} distributor${list.length === 1 ? '' : 's'}${opts.for ? ` · prepared for ${opts.for}` : ''}`,
+    `Generated ${today(opts.now)} · Type each value in its white cell · Click a cell to see what it means · Upload it in Scorecard → Load data`);
+  // Fila de grupos (Sales & Sell-out 30%, …) sobre sus columnas.
+  const H = 4; const groups: Row = [null, null]; const merges = [...b.merges];
+  ks.forEach((k, i) => {
+    const prev = ks[i - 1]; if (prev && prev.group === k.group) { groups.push({ v: null, s: 'group' }); return; }
+    const g = SMJ.groups.find(x => x.id === k.group); const n = ks.slice(i).findIndex(x => x.group !== k.group); const span = n < 0 ? ks.length - i : n;
+    groups.push({ v: g ? `${g.name} · ${g.w}%` : groupName(k), s: 'group' });
+    if (span > 1) merges.push(`${colName(i + 2)}${H}:${colName(i + 1 + span)}${H}`);
+  });
+  const rows: Row[] = [
+    ...b.rows, groups,
+    [{ v: 'Distributor', s: 'headerLeft' }, { v: 'Month', s: 'header' }, ...ks.map(k => ({ v: headerOf(k), s: 'header' as const }))],
+  ];
+  for (const d of list) { const vals = book(d.slug).months[ym]?.values || {}; rows.push([{ v: d.name, s: 'info' }, { v: monthShort(ym), s: 'infoCenter' }, ...ks.map(k => ({ v: vals[k.id]?.v ?? null, s: 'input' as const }))]); }
+  const heights: Record<number, number> = { ...b.heights, 3: 22, 4: 56 }; list.forEach((_, i) => (heights[H + 1 + i] = 20));
+  const first = H + 2, lastRow = H + 1 + list.length;
+  const tips = list.length ? ks.map((k, i) => tipOf(k, `${colName(i + 2)}${first}:${colName(i + 2)}${lastRow}`)) : [];
   return [
-    { name: 'Scorecard', rows, widths: [34, 10, ...ks.map(() => 18)], freezeHeader: true },
-    guideSheet(ks),
-    { name: 'How to fill', rows: [['How to fill'], ['Type each value in its column. Percent as a number (96 for 96%). Days as a number.'], ['Leave a cell empty if you don’t have the value yet: it counts as zero until it is updated.'], ['Payment days: if you know them, the app works out the days late from each distributor’s terms.'], ['Do not change the headers: the code in [brackets] tells the app which KPI it is.'], ['Upload it in Scorecard → Load data. You will see what changes before anything is saved.']], widths: [110] },
+    { name: 'Scorecard', rows, widths: [34, 11, ...ks.map(() => 19)], freeze: { rows: H + 1, cols: 2 }, grid: false, heights, merges, tips, logo, tab: '0A3FBF', landscape: true },
+    guideSheet(ks, false),
+    howToFillSheet(ym),
   ];
 }
-/** Plantilla para el distribuidor: solo lo que él reporta, un mes por fila. */
-export function distributorTemplate(d: Distributor, year: number, book: Book) {
-  const ks = ['sellout', 'invdays', 'nd'].map(id => kpiOf(id)!);
-  const rows: (string | number | null)[][] = [['Distributor', 'Month', ...ks.map(headerOf)]];
-  for (let m = 1; m <= 12; m++) { const y = `${year}-${String(m).padStart(2, '0')}`; const vals = book.months[y]?.values || {}; rows.push([d.name, y, ...ks.map(k => vals[k.id]?.v ?? null)]); }
-  return [{ name: 'Monthly report', rows, widths: [34, 10, 26, 30, 30], freezeHeader: true }, guideSheet(ks)];
+
+/** Plantilla para el distribuidor: solo lo que él reporta, un mes por fila, con qué es cada dato y cómo devolverla. */
+export function distributorTemplate(d: Distributor, year: number, book: Book, opts: TemplateOptions = {}): Sheet[] {
+  const ks = distributorKpis(); const last = ks.length + 1; const logo = logoOf(opts);
+  const contact = d.responsible?.name || d.owner?.name || '';
+  const place = [d.city, d.country].filter(Boolean).join(', ');
+  const b = band(logo, last, `Monthly report ${year} · ${d.name}${place ? ` · ${place}` : ''}`, `Generated ${today(opts.now)}${contact ? ` · Your SMJ contact: ${contact}` : ''}`);
+  const W = 30; const widths = [34, 12, ...ks.map(() => W)];
+  const steps = `1. Type your numbers in the white cells, one row per month.   2. Save the file as it is (.xlsx).   3. Email it back to ${contact ? `${contact}, your SMJ contact` : 'your SMJ contact'}.   Please keep the headers as they are: the code in [brackets] is how we read each column.`;
+  // Panel de ayuda: etiqueta en A:B y, debajo de cada indicador, qué es, cómo se escribe y cómo se califica.
+  const info = (label: string, texts: string[]): Row => [{ v: label, s: 'label' }, { v: null, s: 'label' }, ...texts.map(t => ({ v: t, s: 'help' as const }))];
+  const what = ks.map(k => k.desc), how = ks.map(k => `${howToType(k)} ${FREQ[k.freq] || k.freq}: one value per month.`), grade = ks.map(k => scaleText(k));
+  const H = 7;
+  const rows: Row[] = [
+    ...b.rows,
+    [{ v: 'How it works', s: 'label' }, { v: null, s: 'label' }, { v: steps, s: 'lead' }, ...ks.slice(1).map(() => ({ v: null, s: 'lead' as const }))],
+    info('What we need', what), info('How to fill it', how), info('How we grade it', grade),
+    [{ v: 'Distributor', s: 'headerLeft' }, { v: 'Month', s: 'header' }, ...ks.map(k => ({ v: headerOf(k), s: 'header' as const }))],
+  ];
+  for (let m = 1; m <= 12; m++) { const y = `${year}-${String(m).padStart(2, '0')}`; const vals = book.months[y]?.values || {}; rows.push([{ v: d.name, s: 'info' }, { v: monthShort(y), s: 'infoCenter' }, ...ks.map(k => ({ v: vals[k.id]?.v ?? null, s: 'input' as const }))]); }
+  const merges = [...b.merges, ...[3, 4, 5, 6].map(r => `A${r + 1}:B${r + 1}`), ...(ks.length > 1 ? [`C4:${colName(last)}4`] : [])];
+  const fit = (texts: string[]) => fitHeight(texts.map(t => ({ text: t, width: W })), 9, 30);
+  const heights: Record<number, number> = { ...b.heights, 3: fitHeight([{ text: steps, width: W * ks.length }], 10, 34), 4: fit(what), 5: fit(how), 6: fit(grade), 7: 42 };
+  for (let i = 0; i < 12; i++) heights[H + 1 + i] = 20;
+  const tips = ks.map((k, i) => tipOf(k, `${colName(i + 2)}${H + 2}:${colName(i + 2)}${H + 13}`));
+  return [
+    { name: 'Monthly report', rows, widths, grid: false, heights, merges, tips, logo, tab: '0A3FBF', landscape: true },
+    guideSheet(ks, true),
+  ];
 }
-function guideSheet(ks: Kpi[]) {
-  return { name: 'Guide', rows: [['Code', 'KPI', 'Unit', 'Frequency', 'Scale', 'What it means'], ...ks.map(k => [k.id, k.name, unitTag(k), FREQ[k.freq] || k.freq, scaleText(k), k.desc])], widths: [12, 34, 8, 20, 54, 80], freezeHeader: true };
+
+/** Hoja «Guide»: qué es cada indicador, cómo se escribe y cómo se califica. */
+function guideSheet(ks: Kpi[], forDistributor: boolean): Sheet {
+  const head = ['Code', 'KPI', 'Group', 'Unit', 'How often', 'How we grade it (A best, F worst)', 'What it means'];
+  const widths = [12, 30, 20, 8, 22, 48, 72];
+  const rows: Row[] = [
+    [{ v: 'Guide · what each KPI means', s: 'title' }],
+    [{ v: forDistributor ? 'The numbers we ask you for each month, and how each one is graded.' : `${SMJ.name}. The code in [brackets] in each column header is how the app reads the file.`, s: 'subtitle' }],
+    Array.from({ length: head.length }, (_, i) => ({ v: i ? null : 'Each KPI gets a grade from A to F with its scale. An empty value counts as zero until it is filled in.', s: 'meta' as const })),
+    [],
+    head.map((h, i) => ({ v: h, s: i ? ('header' as const) : ('headerLeft' as const) })),
+    ...ks.map(k => [{ v: k.id, s: 'code' as const }, { v: k.name, s: 'cellBold' as const }, { v: groupName(k), s: 'cell' as const }, { v: unitTag(k), s: 'cell' as const }, { v: FREQ[k.freq] || k.freq, s: 'cell' as const }, { v: scaleText(k), s: 'cell' as const }, { v: k.desc, s: 'cell' as const }]),
+  ];
+  const heights: Record<number, number> = { 0: 34, 1: 20, 2: 24, 3: 8, 4: 26 };
+  ks.forEach((k, i) => (heights[5 + i] = fitHeight([{ text: k.name, width: 30 }, { text: scaleText(k), width: 48 }, { text: k.desc, width: 72 }, { text: FREQ[k.freq] || k.freq, width: 22 }], 10, 20)));
+  return { name: 'Guide', rows, widths, freeze: { rows: 5 }, grid: false, heights, merges: ['A1:G1', 'A2:G2', 'A3:G3'], landscape: true };
+}
+
+/** Hoja «How to fill» de la plantilla general: pasos numerados. */
+function howToFillSheet(ym: string): Sheet {
+  const steps = [
+    'Type each value in its white cell. Percent as a number (96 for 96%). Days as a number.',
+    'Leave a cell empty if you don’t have the value yet: it counts as zero until it is updated.',
+    'Payment days: if you know them, the app works out the days late from each distributor’s terms.',
+    'Do not change the headers: the code in [brackets] tells the app which KPI it is.',
+    'Click a white cell to see what the KPI means and how it is graded. The Guide sheet has all of them.',
+    'Upload it in Scorecard → Load data. You will see what changes before anything is saved.',
+  ];
+  const rows: Row[] = [
+    [{ v: 'How to fill this file', s: 'title' }],
+    [{ v: `Monthly scorecard · ${monthLong(ym)}`, s: 'subtitle' }],
+    [{ v: 'Six steps. Nothing is saved until you confirm the preview in the app.', s: 'meta' }, { v: null, s: 'meta' }],
+    [],
+  ];
+  const heights: Record<number, number> = { 0: 34, 1: 20, 2: 24, 3: 10 };
+  steps.forEach((t, i) => { rows.push([{ v: i + 1, s: 'stepNum' }, { v: t, s: 'step' }], []); heights[4 + i * 2] = 28; heights[5 + i * 2] = 6; });
+  return { name: 'How to fill', rows, widths: [6, 100], grid: false, heights, merges: ['A1:B1', 'A2:B2', 'A3:B3'], landscape: true };
 }
 
 // ---------------- columnas recordadas ----------------

@@ -112,7 +112,7 @@ export async function GET(request: NextRequest) {
         buf = writeXlsx(distributorTemplate(d, Number(ym.slice(0, 4)), getBook(d.slug))); fname = `${d.slug}-monthly-report-${ym.slice(0, 4)}.xlsx`;
       } else {
         const { list } = viewOf(w, all, q.get('view'));
-        buf = writeXlsx(templateSheets(list.filter(d => canEditDistributor(w, d)), ym, getBook)); fname = `scorecard-${ym}.xlsx`;
+        buf = writeXlsx(templateSheets(list.filter(d => canEditDistributor(w, d)), ym, getBook, { for: w.name })); fname = `scorecard-${ym}.xlsx`;
       }
       return new NextResponse(new Uint8Array(buf), { headers: { 'Content-Type': XLSX_TYPE, 'Content-Disposition': `attachment; filename="${fname}"`, 'Cache-Control': 'no-store' } });
     }
