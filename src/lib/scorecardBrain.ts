@@ -14,6 +14,8 @@ import { accessTo, defaultLevelFor } from './privacy';
 import { getAccount, isLocalId } from './localAccounts';
 import { brainIdForAccount } from './brains';
 import { Book, Distributor, Person, SMJ, Who, coreName, focus, scoreMonth, trend } from './scorecard';
+import { COUNTRY_NAME, countryIso, locate, type Spot } from './scorecardGeo';
+import { eventosDe, type Evento } from './cerebro/eventos/evento';
 
 const PRIMARY = 'hb';
 const CLIENT_TYPES = new Set(['customer', 'client', 'client_group', 'channel', 'operator', 'listing']);
@@ -40,14 +42,15 @@ export function findNode(d: Pick<Distributor, 'brainId' | 'name' | 'short'>, nod
 
 // ---------------- perfil ----------------
 
+export interface BrainClient { id: string; name: string; type: string; channel: boolean; place: string; country: string }
 export interface BrainProfile {
   id: string; title: string; locked: boolean; openUrl: string;
   country: string; city: string; address: string; market: string;
   paymentTerms: string; paymentDays: number | null; orderFrequency: string; incoterm: string;
-  brands: string[]; clients: { id: string; name: string; type: string }[]; people: { id: string; name: string }[]; projects: string[];
+  brands: string[]; clients: BrainClient[]; people: { id: string; name: string }[]; projects: string[];
   contacts: { name: string; email?: string; phone?: string }[];
   lastEmail: { subject: string; date: string; from: string } | null; nextFollowup: { date: string; action: string } | null;
-  notes: string; recent: { date: string; summary: string }[]; photos: string[];
+  notes: string; recent: { date: string; summary: string }[];
   tasks: { id: string; title: string; dueDate: string | null; done: boolean }[];
 }
 const clean = (t: unknown) => String(t || '').replace(/^(Brand|Market|Person|Customer|Project|Channel|Department|Client)\s*[:\-]\s*/i, '').replace(/\[\[|\]\]/g, '').replace(/^(Brand|Market|Person|Customer|Project|Channel) - /i, '').trim();
@@ -55,32 +58,53 @@ const s = (v: unknown, max = 300) => (typeof v === 'string' || typeof v === 'num
 export const daysFrom = (terms: unknown): number | null => { const m = String(terms || '').match(/(\d{1,3})\s*(d[ií]as|days|d\b)/i); return m ? Number(m[1]) : null; };
 const COUNTRY_EN: Record<string, string> = { 'canada': 'Canada', 'panama': 'Panama', 'belice': 'Belize', 'belize': 'Belize', 'estados unidos': 'USA', 'usa': 'USA', 'united states': 'USA', 'trinidad y tobago': 'Trinidad and Tobago', 'jamaica': 'Jamaica', 'mexico': 'Mexico' };
 export const countryEn = (c: unknown) => { const k = String(c || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim(); return COUNTRY_EN[k] || String(c || '').trim(); };
+const first = (v: unknown): string => (Array.isArray(v) ? s(v[0], 160) : s(v, 160));
+/** Un cliente o canal ya no activo no cuenta (is_active: false, o un estado de cerrado). */
+const inactive = (fm: Record<string, any>) => fm.is_active === false || /^(inactive|inactivo|closed|cerrado|former|lost|perdido)$/i.test(String(fm.status || ''));
 
 export function viewerOf(w: Who) {
   const acc = isLocalId(w.id) ? getAccount(w.id) : null;
   return { brainId: acc ? brainIdForAccount(acc) : w.id, accountId: w.id, role: w.role, teams: w.teams };
 }
 
-export function profileOf(n: BrainNode, w: Who): BrainProfile {
+type Rel = { l: { relationType: string }; o: BrainNode };
+function relsOf(n: BrainNode, w: Who) {
   const { nodes, links } = graph();
   const byId = new Map(nodes.map(x => [x.id, x]));
+  const rel = links.filter(l => l.source === n.id || l.target === n.id).map(l => ({ l, o: byId.get(l.source === n.id ? l.target : l.source) })).filter(x => x.o) as Rel[];
+  const seeable = (o: BrainNode) => accessTo(o.frontmatter, PRIMARY, defaultLevelFor(PRIMARY), viewerOf(w)) === 'full';
+  return { rel, seeable };
+}
+const uniq = <T,>(xs: T[], key: (x: T) => string) => { const seen = new Set<string>(); return xs.filter(x => { const k = key(x); if (seen.has(k)) return false; seen.add(k); return true; }); };
+
+/**
+ * Lo que el scorecard muestra de la ficha. La pantalla enseña lo corto (ciudad y país, plazo, marcas, cuántos clientes, contacto principal,
+ * próximo seguimiento, lo último y tareas abiertas) y pliega el resto.
+ */
+export function profileOf(n: BrainNode, w: Who): BrainProfile {
   const fm = n.frontmatter || {};
   const locked = accessTo(fm, PRIMARY, defaultLevelFor(PRIMARY), viewerOf(w)) !== 'full';
   const base: BrainProfile = {
     id: n.id, title: n.title, locked, openUrl: `/cerebro?node=${encodeURIComponent(n.id)}`,
     country: '', city: '', address: '', market: '', paymentTerms: '', paymentDays: null, orderFrequency: '', incoterm: '',
-    brands: [], clients: [], people: [], projects: [], contacts: [], lastEmail: null, nextFollowup: null, notes: '', recent: [], photos: [], tasks: [],
+    brands: [], clients: [], people: [], projects: [], contacts: [], lastEmail: null, nextFollowup: null, notes: '', recent: [], tasks: [],
   };
   if (locked) return { ...base, title: 'Private in the Brain' };
-  const rel = links.filter(l => l.source === n.id || l.target === n.id).map(l => ({ l, o: byId.get(l.source === n.id ? l.target : l.source) })).filter(x => x.o) as { l: { relationType: string }; o: BrainNode }[];
-  const uniq = <T,>(xs: T[], key: (x: T) => string) => { const seen = new Set<string>(); return xs.filter(x => { const k = key(x); if (seen.has(k)) return false; seen.add(k); return true; }); };
-  const seeable = (o: BrainNode) => accessTo(o.frontmatter, PRIMARY, defaultLevelFor(PRIMARY), viewerOf(w)) === 'full';
+  const { rel, seeable } = relsOf(n, w);
   const dc = fm.direct_contacts && typeof fm.direct_contacts === 'object' ? fm.direct_contacts : {};
   const key = (Array.isArray(fm.key_contacts) ? fm.key_contacts : fm.key_contacts ? [fm.key_contacts] : []).map((x: unknown) => clean(typeof x === 'object' && x ? (x as any).name : x)).filter(Boolean);
   const recent = (Array.isArray(fm.recent_actions) ? fm.recent_actions : []).filter((x: any) => x && typeof x === 'object')
-    .map((x: any) => ({ date: s(x.date, 10), summary: s(x.summary, 220) })).filter((x: { summary: string }) => x.summary).sort((a: { date: string }, b: { date: string }) => b.date.localeCompare(a.date)).slice(0, 3);
+    .map((x: any) => ({ date: s(x.date, 10), summary: s(x.summary, 220) })).filter((x: { summary: string }) => x.summary).sort((a: { date: string }, b: { date: string }) => b.date.localeCompare(a.date)).slice(0, 2);
   let tasks: BrainProfile['tasks'] = [];
-  try { tasks = getUnifiedBrainTasks().tasks.filter(t => t.sourceNodeId === n.id || String(t.id).startsWith(`pt-${n.id}`)).map(t => ({ id: t.id, title: t.title, dueDate: t.dueDate || null, done: !!t.isCompleted })).slice(0, 12); } catch {}
+  try { tasks = getUnifiedBrainTasks().tasks.filter(t => t.sourceNodeId === n.id || String(t.id).startsWith(`pt-${n.id}`)).map(t => ({ id: t.id, title: t.title, dueDate: t.dueDate || null, done: !!t.isCompleted })).slice(0, 20); } catch {}
+  const clients: BrainClient[] = uniq(rel.filter(x => CLIENT_TYPES.has(String(x.o.type)) && seeable(x.o) && !inactive(x.o.frontmatter || {})).map(x => {
+    const ofm = x.o.frontmatter || {};
+    return {
+      id: x.o.id, name: clean(x.o.title), type: String(x.o.type), channel: x.o.type === 'channel',
+      place: [first(ofm.based_in_city), first(ofm.city), s(ofm.headquarters_address, 160), clean(first(ofm.market))].filter(Boolean).join(' / '),
+      country: first(ofm.based_in_country) || first(ofm.country) || clean(first(ofm.market)),
+    };
+  }), x => x.id).slice(0, 60);
   return {
     ...base,
     country: countryEn(fm.based_in_country || n.country), city: s(fm.based_in_city, 80), address: s(fm.headquarters_address, 200), market: clean(fm.market),
@@ -89,16 +113,96 @@ export function profileOf(n: BrainNode, w: Who): BrainProfile {
       ...rel.filter(x => x.o.type === 'brand' && /carries|distributed|brand/i.test(x.l.relationType)).map(x => clean(x.o.title)),
       ...[fm.carries_brand, fm.brands_carried].flatMap(v => (Array.isArray(v) ? v : v ? [v] : [])).map(x => clean(x)).filter(Boolean),
     ], x => x.toLowerCase()),
-    clients: uniq(rel.filter(x => CLIENT_TYPES.has(String(x.o.type)) && seeable(x.o)).map(x => ({ id: x.o.id, name: clean(x.o.title), type: String(x.o.type) })), x => x.id).slice(0, 30),
+    clients,
     people: uniq(rel.filter(x => x.o.type === 'person' && x.l.relationType !== 'references' && seeable(x.o)).map(x => ({ id: x.o.id, name: clean(x.o.title) })), x => x.id).slice(0, 12),
     projects: uniq(rel.filter(x => x.o.type === 'project' && x.l.relationType !== 'references').map(x => clean(x.o.title)), x => x),
     contacts: key.map((name: string, i: number) => ({ name, ...(i === 0 && s(dc.email) ? { email: s(dc.email, 120) } : {}), ...(i === 0 && s(dc.phone) ? { phone: s(dc.phone, 40) } : {}) })),
     lastEmail: fm.last_email_subject ? { subject: s(fm.last_email_subject, 200), date: s(fm.last_email_date, 10), from: s(fm.last_email_sender, 120) } : null,
-    nextFollowup: fm.next_followup_date ? { date: s(fm.next_followup_date, 10), action: s(fm.next_followup_action, 200) } : null,
+    nextFollowup: fm.next_followup_date && fm.next_followup_completed !== true ? { date: s(fm.next_followup_date, 10), action: s(fm.next_followup_action, 200) } : null,
     notes: s(fm.executive_observations, 600), recent,
-    photos: (Array.isArray(fm.gallery_photos) ? fm.gallery_photos : []).map((x: unknown) => s(x, 300)).filter((x: string) => /^\/[\w\-./]+$/.test(x) || /^_?blob\//.test(x)).slice(0, 6),
     tasks,
   };
+}
+
+// ---------------- mapa ----------------
+
+export interface MapPoint { id: string; name: string; kind: 'client' | 'channel'; place: string; spot: Spot | null; url: string }
+export interface MapData { iso: string | null; country: string; home: (Spot & { label: string }) | null; zones: { name: string; spot: Spot | null }[]; points: MapPoint[] }
+
+/** El mapa liviano: el distribuidor, sus zonas y los clientes y canales enlazados en el Cerebro que tienen un lugar conocido. */
+export function mapOf(d: Distributor, p: BrainProfile | null): MapData {
+  const iso = countryIso(d.country) || countryIso(p?.country) || countryIso(p?.market);
+  const homeSpot = locate(d.city, iso) || locate(p?.city, iso) || locate(p?.address, iso);
+  const zones = (d.zones || []).map(name => ({ name, spot: locate(name, iso) }));
+  const points: MapPoint[] = (p && !p.locked ? p.clients : []).map(c => {
+    const ciso = countryIso(c.country) || iso;
+    return { id: c.id, name: c.name, kind: c.channel ? 'channel' : 'client', place: c.place, spot: locate(c.place, ciso), url: `/cerebro?node=${encodeURIComponent(c.id)}` };
+  });
+  return { iso, country: iso ? COUNTRY_NAME[iso] || d.country : d.country, home: homeSpot ? { ...homeSpot, label: d.short || d.name } : null, zones, points };
+}
+
+// ---------------- línea de tiempo ----------------
+
+export type TimelineKind = 'grade' | 'plan' | 'email' | 'meeting' | 'visit' | 'task' | 'note' | 'followup';
+export interface TimelineItem { date: string; kind: TimelineKind; title: string; detail?: string; by?: string; url?: string; upcoming?: boolean; overdue?: boolean; ym?: string; due?: string }
+const kindOf = (t: unknown): TimelineKind => {
+  const k = String(t || '').toLowerCase();
+  if (/correo|email|mail/.test(k)) return 'email';
+  if (/visita|visit|store.?check/.test(k)) return 'visit';
+  if (/reuni|meeting|llamada|call|videollamada/.test(k)) return 'meeting';
+  if (/tarea|task/.test(k)) return 'task';
+  return 'note';
+};
+const dayOf = (v: unknown) => { const t = s(v, 30); return /^\d{4}-\d\d-\d\d/.test(t) ? t.slice(0, 10) : ''; };
+const sameText = (a: string, b: string) => { const k = (x: string) => x.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '').slice(0, 48); return k(a) === k(b); };
+
+/**
+ * Lo que pasó con el distribuidor, lo más nuevo primero: notas cerradas, plan de acción, lo último de su ficha, correos y reuniones
+ * (motor de eventos), el próximo seguimiento y las tareas por vencer. Si la ficha es privada para quien mira, solo lo del scorecard.
+ */
+export function timelineOf(d: Distributor, book: Book, n: BrainNode | null, w: Who, now = new Date()): TimelineItem[] {
+  const out: TimelineItem[] = [];
+  for (const [ym, m] of Object.entries(book.months)) {
+    if (!m.closed) continue;
+    const ms = scoreMonth(book, ym, SMJ, d);
+    out.push({ date: dayOf(m.closed.at) || `${ym}-28`, kind: 'grade', ym, title: `${ms.score ?? '–'}${ms.grade ? ` ${ms.grade}` : ''}`, by: m.closed.by });
+  }
+  for (const it of book.plan || []) out.push({ date: dayOf(it.at), kind: 'plan', title: it.text, ...(it.due ? { due: it.due } : {}), by: it.by });
+  const fm = n?.frontmatter || {};
+  const open = !!n && accessTo(fm, PRIMARY, defaultLevelFor(PRIMARY), viewerOf(w)) === 'full';
+  if (n && open) {
+    const brainUrl = `/cerebro?node=${encodeURIComponent(n.id)}`;
+    let evs: Evento[] = [];
+    try { evs = eventosDe(getPrimaryVaultPath(), [n.id], { dias: 365, limit: 30, now }).filter(e => !e.sensible); } catch {}
+    for (const e of evs) {
+      const date = dayOf(e.fecha) || dayOf(e.at); if (!date) continue;
+      const who = e.participantes.map(p => clean(p.title)).filter(Boolean).slice(0, 4).join(', ');
+      out.push({ date, kind: e.correo ? 'email' : kindOf(e.tipo), title: (e.correo?.asunto ? `${e.correo.asunto}: ` : '') + s(e.resumen, 240), detail: who || undefined, url: brainUrl });
+    }
+    for (const x of Array.isArray(fm.recent_actions) ? fm.recent_actions : []) {
+      if (!x || typeof x !== 'object') continue;
+      // «Nueva tarea asignada …»: la tarea misma ya sale en la línea; la nota sería repetida.
+      if (/nueva_tarea|tarea_nueva|new_task/i.test(String((x as any).type || '')) || /^nueva tarea asignada/i.test(String((x as any).summary || ''))) continue;
+      const date = dayOf((x as any).date), summary = s((x as any).summary, 240); if (!date || !summary) continue;
+      if (out.some(o => o.date === date && sameText(o.title.replace(/^[^:]*: /, ''), summary))) continue;
+      out.push({ date, kind: kindOf((x as any).type), title: summary.replace(/\s*\[pt-[^\]]+\]/g, ''), url: brainUrl });
+    }
+    const le = dayOf(fm.last_email_date);
+    if (le && fm.last_email_subject && !out.some(o => o.kind === 'email' && o.date === le)) out.push({ date: le, kind: 'email', title: s(fm.last_email_subject, 200), detail: s(fm.last_email_sender, 120) || undefined, url: brainUrl });
+    const today = now.toISOString().slice(0, 10);
+    const fu = dayOf(fm.next_followup_date);
+    const fuText = s(fm.next_followup_action, 200);
+    if (fu && fm.next_followup_completed !== true) out.push({ date: fu, kind: 'followup', title: fuText || 'Follow-up', url: brainUrl, upcoming: fu >= today, overdue: fu < today });
+    try {
+      for (const t of getUnifiedBrainTasks().tasks) {
+        if (t.isCompleted || String(t.id).startsWith('fu-') || !(t.sourceNodeId === n.id || String(t.id).startsWith(`pt-${n.id}`))) continue;
+        const due = dayOf(t.dueDate); if (!due) continue;
+        if (fu && due === fu && fuText && sameText(t.title, fuText)) continue; // el seguimiento ya está
+        out.push({ date: due, kind: 'task', title: t.title, url: '/tasks', upcoming: due >= today, overdue: due < today });
+      }
+    } catch {}
+  }
+  return out.filter(x => x.date).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 80);
 }
 
 /** Fichas de distribuidores que todavía no están en el scorecard (para crearlos con un toque). */

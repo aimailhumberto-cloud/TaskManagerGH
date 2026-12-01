@@ -4,9 +4,12 @@ import {
   Distributor, SMJ, ValueSource, Who, addMonths, canEditDistributor, canSeeCompany, isActive, isMine, isSlug, isYm, scoreMonth, trend, weighted, ymOf,
 } from '@/lib/scorecard';
 import {
-  ScorecardError, acceptPending, addPlan, addRegion, closeMonth, createDistributor, getBook, getDistributor, listDistributors, listRegions, readLog, rejectPending, reopenMonth,
-  setBonus, setCause, setValues, updateDistributor,
+  ScorecardError, acceptPending, addPlan, addRegion, closeMonth, createDistributor, deleteRegion, getBook, getDistributor, listDistributors, listRegions, readLog, rejectPending, reopenMonth,
+  saveRegion, setBonus, setCause, setValues, updateDistributor,
 } from '@/lib/scorecardStore';
+import { POSITIONS, getStructure, hasTeam, renameRegionInStructure, setPerson } from '@/lib/scorecardStructure';
+import { placesOf } from '@/lib/scorecardGeo';
+import { getAccount } from '@/lib/localAccounts';
 import {
   Item, Target, applyChanges, cleanMapping, detectLayout, distributorTemplate, parseDelimited, previewItems, rememberMapping, rememberedMapping, tableItems, templateSheets,
 } from '@/lib/scorecardLoad';
@@ -14,7 +17,7 @@ import { modelRead, modelReady, readLine } from '@/lib/scorecardModel';
 import { XlsxError, readXlsx, writeXlsx } from '@/lib/xlsx';
 import { getConnection } from '@/lib/connections/store';
 import { msReady, saveToOneDrive } from '@/lib/connections/microsoft';
-import { brainDistributors, daysFrom, findNode, gradeToFiche, planTask, planTaskDone, profileOf, taskStates, unlinkedBrainDistributors } from '@/lib/scorecardBrain';
+import { brainDistributors, daysFrom, findNode, gradeToFiche, mapOf, planTask, planTaskDone, profileOf, taskStates, timelineOf, unlinkedBrainDistributors } from '@/lib/scorecardBrain';
 import { canSee, inMyTeam, people, who } from './auth';
 export const dynamic = 'force-dynamic';
 
@@ -27,7 +30,8 @@ const LINKER = { id: 'scorecard', name: 'Brain link' };
 
 /** Distribuidores de una vista: la compañía (gerencia), mi equipo (gerencia) o mi cartera. */
 function viewOf(w: Who, all: Distributor[], asked: string | null): { view: 'company' | 'team' | 'portfolio'; list: Distributor[] } {
-  const view = asked === 'company' && canSeeCompany(w) ? 'company' : asked === 'team' && w.manager ? 'team' : asked === 'portfolio' ? 'portfolio' : canSeeCompany(w) ? 'company' : 'portfolio';
+  const team = w.manager || hasTeam(w);
+  const view = asked === 'company' && canSeeCompany(w) ? 'company' : asked === 'team' && team ? 'team' : asked === 'portfolio' ? 'portfolio' : canSeeCompany(w) ? 'company' : team ? 'team' : 'portfolio';
   return { view, list: view === 'company' ? all : view === 'team' ? all.filter(d => inMyTeam(w, d)) : all.filter(d => isMine(w, d)) };
 }
 
@@ -80,7 +84,19 @@ export async function GET(request: NextRequest) {
     const visible = all.filter(d => canSee(w, d));
     const ymIn = q.get('ym');
     const ym = isYm(ymIn) ? ymIn : defaultYm(visible.length ? visible : all);
-    const me = { id: w.id, name: w.name, canWrite: w.canWrite, manager: w.manager };
+    const me = { id: w.id, name: w.name, canWrite: w.canWrite, manager: w.manager, lead: hasTeam(w) };
+
+    if (q.get('structure')) {
+      if (!w.manager) return NextResponse.json({ error: 'Only management sees the company structure.' }, { status: 403 });
+      const st = getStructure(); const regions = listRegions();
+      const ppl = people().map(p => { const sp = st.people[p.id]; let role = ''; try { role = getAccount(p.id)?.role || ''; } catch {} return { ...p, role, position: sp?.position || '', reportsTo: sp?.reportsTo || null, regions: sp?.regions || [] }; });
+      return NextResponse.json({
+        me, positions: POSITIONS,
+        regions: regions.map(r => ({ ...r, count: all.filter(d => d.region === r.name).length, covered: ppl.filter(p => p.regions.includes(r.name)).map(p => p.name) })),
+        people: ppl,
+        distributors: all.map(d => ({ slug: d.slug, name: d.name, country: d.country, city: d.city, region: d.region, regionConfirmed: d.regionConfirmed, owner: d.owner, responsible: d.responsible, zones: d.zones || [] })).sort((a, b) => a.name.localeCompare(b.name)),
+      });
+    }
     const company = weighted(all.map(d => { const ms = scoreMonth(getBook(d.slug), ym, SMJ, d); return { score: ms.score, volume: vol(d, ym) }; }));
     const ranked = [...all].sort((a, b) => vol(b, ym) - vol(a, ym));
     const totalVol = ranked.reduce((a, d) => a + vol(d, ym), 0);
@@ -106,13 +122,17 @@ export async function GET(request: NextRequest) {
       const book = getBook(d.slug);
       const rank = vol(d, ym) > 0 ? ranked.findIndex(x => x.slug === d.slug) + 1 : null;
       const canEdit = canEditDistributor(w, d);
-      let profile = null; try { const n = findNode(d); if (n) profile = profileOf(n, w); } catch (e) { console.error('scorecard profile', e); }
+      let profile = null, node = null; try { node = findNode(d); if (node) profile = profileOf(node, w); } catch (e) { console.error('scorecard profile', e); }
+      let map = null, timeline: ReturnType<typeof timelineOf> = [];
+      try { map = mapOf(d, profile); } catch (e) { console.error('scorecard map', e); }
+      try { timeline = timelineOf(d, book, node, w); } catch (e) { console.error('scorecard timeline', e); }
       return NextResponse.json({
         me, ym, distributor: d, book, log: readLog(d.slug, 80), canEdit,
         rank, ranked: ranked.filter(x => vol(x, ym) > 0).length, share: totalVol && vol(d, ym) ? Math.round((vol(d, ym) / totalVol) * 1000) / 10 : null,
         company, regions: listRegions(), people: w.manager ? people() : [], profile,
         brainOptions: canEdit && !d.brainId ? unlinkedBrainDistributors(all, w) : [],
         planDone: taskStates((book.plan || []).map(p => p.taskId).filter(Boolean) as string[]),
+        map, timeline, places: map?.iso ? placesOf(map.iso) : [],
       });
     }
 
@@ -172,6 +192,37 @@ export async function POST(request: NextRequest) {
       if (!w.manager) return NextResponse.json({ error: 'Only management creates regions.' }, { status: 403 });
       return NextResponse.json({ ok: true, region: addRegion(b?.name), regions: listRegions() });
     }
+    // Estructura de la empresa (gerencia): regiones, puestos y a quién reporta cada uno, y asignar en bloque.
+    if (action === 'regionSave' || action === 'regionDelete' || action === 'person' || action === 'bulk') {
+      if (!w.manager) return NextResponse.json({ error: 'Only management changes the company structure.' }, { status: 403 });
+      if (action === 'regionSave') {
+        const before = listRegions().find(r => r.id === b?.id)?.name;
+        const r = saveRegion(b?.id, { name: b?.name, confirmed: b?.confirmed }, by);
+        if (before && before !== r.name) renameRegionInStructure(before, r.name);
+        return NextResponse.json({ ok: true, region: r });
+      }
+      if (action === 'regionDelete') { deleteRegion(b?.id); return NextResponse.json({ ok: true }); }
+      if (action === 'person') {
+        const known = new Set(people().map(p => p.id));
+        const st = setPerson(String(b?.id || ''), { position: b?.position, reportsTo: b?.reportsTo, regions: b?.regions }, known);
+        return NextResponse.json({ ok: true, person: st.people[String(b.id)] || null });
+      }
+      const slugs: string[] = Array.isArray(b?.slugs) ? b.slugs.map((x: unknown) => String(x)).filter(isSlug).slice(0, 200) : [];
+      if (!slugs.length) return NextResponse.json({ error: 'Pick at least one distributor.' }, { status: 400 });
+      const list = people(); const pick = (id: unknown) => (id === undefined ? undefined : id === null || id === '' ? null : list.find(p => p.id === id) || false);
+      const owner = pick(b?.owner), responsible = pick(b?.responsible);
+      if (owner === false || responsible === false) return NextResponse.json({ error: 'That person was not found.' }, { status: 400 });
+      const region = b?.region === undefined ? undefined : String(b.region || '');
+      if (region && !listRegions().some(r => r.name === region)) return NextResponse.json({ error: 'That region does not exist. Create it first.' }, { status: 400 });
+      let changed = 0;
+      for (const slug of slugs) {
+        const cur = getDistributor(slug); if (!cur) continue;
+        // Al dar dueño a uno sin responsable, el dueño queda también como responsable.
+        const resp = responsible !== undefined ? responsible : owner && !cur.responsible ? owner : undefined;
+        updateDistributor(slug, { ...(owner !== undefined ? { owner } : {}), ...(resp !== undefined ? { responsible: resp } : {}), ...(region !== undefined ? { region } : {}) }, by); changed++;
+      }
+      return NextResponse.json({ ok: true, changed });
+    }
     const slug = String(b?.d || '');
     const d = isSlug(slug) ? getDistributor(slug) : null;
     if (!d || !canSee(w, d)) return NextResponse.json({ error: 'Distributor not found.' }, { status: 404 });
@@ -185,7 +236,7 @@ export async function POST(request: NextRequest) {
     if (!canEditDistributor(w, d)) return NextResponse.json({ error: 'Only the owner, the responsible person or management can change this scorecard.' }, { status: 403 });
     if (action === 'update') {
       const p = b?.patch || {};
-      return NextResponse.json({ ok: true, distributor: updateDistributor(slug, { country: p.country, city: p.city, region: p.region, paymentTerms: p.paymentTerms, volume: p.volume, name: p.name }, by) });
+      return NextResponse.json({ ok: true, distributor: updateDistributor(slug, { country: p.country, city: p.city, region: p.region, zones: p.zones, paymentTerms: p.paymentTerms, volume: p.volume, name: p.name }, by) });
     }
     if (action === 'link') {
       if (!b?.brainId) return NextResponse.json({ ok: true, distributor: updateDistributor(slug, { brainId: null }, by) });

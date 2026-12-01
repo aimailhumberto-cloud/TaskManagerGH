@@ -82,7 +82,14 @@ export function createDistributor(input: { name?: unknown; country?: unknown; ci
   return d;
 }
 
-export interface DistributorPatch { name?: unknown; country?: unknown; city?: unknown; region?: unknown; paymentTerms?: unknown; volume?: { year?: unknown; qty?: unknown }; owner?: Person | null; responsible?: Person | null; active?: unknown; brainId?: unknown }
+export interface DistributorPatch { name?: unknown; country?: unknown; city?: unknown; region?: unknown; zones?: unknown; paymentTerms?: unknown; volume?: { year?: unknown; qty?: unknown }; owner?: Person | null; responsible?: Person | null; active?: unknown; brainId?: unknown }
+/** Zonas: lista o texto separado por comas; sin repetir, hasta 20. */
+export function cleanZones(v: unknown): string[] {
+  const list = Array.isArray(v) ? v : String(v ?? '').split(/[,;\n]/);
+  const out: string[] = [];
+  for (const z of list) { const t = cleanText(z, 60); if (t.length >= 2 && !out.some(x => x.toLowerCase() === t.toLowerCase())) out.push(t); }
+  return out.slice(0, 20);
+}
 export function updateDistributor(slug: string, patch: DistributorPatch, by: Person): Distributor {
   const list = listDistributors();
   const i = list.findIndex(d => d.slug === slug);
@@ -93,6 +100,7 @@ export function updateDistributor(slug: string, patch: DistributorPatch, by: Per
   if (patch.country !== undefined) d.country = cleanText(patch.country, 60);
   if (patch.city !== undefined) d.city = cleanText(patch.city, 80);
   if (patch.region !== undefined) { d.region = cleanText(patch.region, 60); d.regionConfirmed = listRegions().some(r => r.name === d.region && r.confirmed); }
+  if (patch.zones !== undefined) d.zones = cleanZones(patch.zones);
   if (patch.paymentTerms !== undefined) d.paymentTerms = cleanNumber(patch.paymentTerms, 0, 365);
   if (patch.volume) {
     const y = String(patch.volume.year || '');
@@ -118,9 +126,45 @@ export function addRegion(name: unknown, confirmed = true): Region {
   const n = cleanText(name, 60); if (n.length < 2) throw new ScorecardError('Write the region name.');
   const list = listRegions();
   const found = list.find(r => r.name.toLowerCase() === n.toLowerCase());
-  if (found) { found.confirmed = found.confirmed || confirmed; writeJson(file('regions.json'), { regions: list }); return found; }
-  const r: Region = { id: slugify(n), name: n, confirmed };
-  writeJson(file('regions.json'), { regions: [...list, r] }); return r;
+  if (found) { found.confirmed = found.confirmed || confirmed; saveRegions(list); syncRegions(); return found; }
+  let id = slugify(n) || `region-${Date.now().toString(36)}`; const base = id; let i = 2;
+  while (list.some(x => x.id === id)) id = `${base}-${i++}`;
+  const r: Region = { id, name: n, confirmed };
+  saveRegions([...list, r]); syncRegions(); return r;
+}
+
+function saveRegions(list: Region[]) { writeJson(file('regions.json'), { regions: list }); }
+/** Pone al día el nombre de región y si está confirmada en cada distribuidor (sin anotarlo como cambio de cada uno). */
+function syncRegions(renamed?: { from: string; to: string }) {
+  const regions = listRegions();
+  const list = listDistributors().map(d => {
+    const region = renamed && d.region === renamed.from ? renamed.to : d.region;
+    return { ...d, region, regionConfirmed: regions.some(r => r.name === region && r.confirmed) };
+  });
+  saveDistributors(list);
+}
+/** Gerencia: cambia el nombre de una región o la confirma. Los distribuidores de esa región la siguen. */
+export function saveRegion(id: unknown, input: { name?: unknown; confirmed?: unknown }, by: Person): Region {
+  const list = listRegions();
+  const r = list.find(x => x.id === id); if (!r) throw new ScorecardError('Region not found.', 404);
+  const before = r.name;
+  if (input.name !== undefined) {
+    const n = cleanText(input.name, 60); if (n.length < 2) throw new ScorecardError('Write the region name.');
+    if (list.some(x => x !== r && x.name.toLowerCase() === n.toLowerCase())) throw new ScorecardError('There is already a region with that name.', 409);
+    r.name = n;
+  }
+  if (input.confirmed !== undefined) r.confirmed = input.confirmed === true;
+  saveRegions(list);
+  syncRegions(before !== r.name ? { from: before, to: r.name } : undefined);
+  for (const d of listDistributors().filter(x => x.region === r.name)) log(d.slug, { by: by.name, byId: by.id, action: 'update', to: before !== r.name ? `region renamed: ${before} → ${r.name}` : `region ${r.confirmed ? 'confirmed' : 'to confirm'}` });
+  return r;
+}
+/** Gerencia: borra una región que ya no usa ningún distribuidor. */
+export function deleteRegion(id: unknown): void {
+  const list = listRegions();
+  const r = list.find(x => x.id === id); if (!r) throw new ScorecardError('Region not found.', 404);
+  if (listDistributors().some(d => d.region === r.name)) throw new ScorecardError('Move its distributors to another region first.', 409);
+  saveRegions(list.filter(x => x !== r));
 }
 
 // ---------------- valores ----------------

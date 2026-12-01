@@ -11,7 +11,7 @@ import {
 
 type View = 'company' | 'team' | 'portfolio';
 type Tab = 'overview' | 'score' | 'followup';
-type Me = { id: string; name: string; canWrite: boolean; manager: boolean };
+type Me = { id: string; name: string; canWrite: boolean; manager: boolean; lead?: boolean };
 type Summary = { score: number | null; grade: Grade | null; scored: number; total: number };
 type Row = { slug: string; name: string; short: string; country: string; city: string; region: string; regionConfirmed: boolean; owner: Person | null; responsible: Person | null; source: string; volume: number; linked: boolean; score: number | null; grade: Grade | null; delta: number | null; filled: number; total: number; pending: number; closed: boolean };
 type FromBrain = { id: string; name: string; country: string; city: string; paymentDays: number | null };
@@ -19,13 +19,16 @@ type HomeData = { me: Me; ym: string; view: View; rows: Row[]; summary: Summary;
 type BrainProfile = {
   id: string; title: string; locked: boolean; openUrl: string; country: string; city: string; address: string; market: string;
   paymentTerms: string; paymentDays: number | null; orderFrequency: string; incoterm: string;
-  brands: string[]; clients: { id: string; name: string; type: string }[]; people: { id: string; name: string }[]; projects: string[];
+  brands: string[]; clients: { id: string; name: string; type: string; channel: boolean; place: string; country: string }[]; people: { id: string; name: string }[]; projects: string[];
   contacts: { name: string; email?: string; phone?: string }[];
   lastEmail: { subject: string; date: string; from: string } | null; nextFollowup: { date: string; action: string } | null;
-  notes: string; recent: { date: string; summary: string }[]; photos: string[]; tasks: { id: string; title: string; dueDate: string | null; done: boolean }[];
+  notes: string; recent: { date: string; summary: string }[]; tasks: { id: string; title: string; dueDate: string | null; done: boolean }[];
 };
+type Spot = { name: string; iso: string; lat: number; lon: number; r: number | null };
+type MapData = { iso: string | null; country: string; home: (Spot & { label: string }) | null; zones: { name: string; spot: Spot | null }[]; points: { id: string; name: string; kind: 'client' | 'channel'; place: string; spot: Spot | null; url: string }[] };
+type TimelineItem = { date: string; kind: 'grade' | 'plan' | 'email' | 'meeting' | 'visit' | 'task' | 'note' | 'followup'; title: string; detail?: string; by?: string; url?: string; upcoming?: boolean; overdue?: boolean; ym?: string; due?: string };
 type LogEntry = { at: string; by: string; action: string; ym?: string; kpi?: string; from?: unknown; to?: unknown; src?: string; note?: string };
-type DistData = { me: Me; ym: string; distributor: Distributor; book: Book; log: LogEntry[]; canEdit: boolean; rank: number | null; ranked: number; share: number | null; company: Summary; regions: Region[]; people: Person[]; profile: BrainProfile | null; brainOptions: FromBrain[]; planDone: Record<string, boolean> };
+type DistData = { me: Me; ym: string; distributor: Distributor; book: Book; log: LogEntry[]; canEdit: boolean; rank: number | null; ranked: number; share: number | null; company: Summary; regions: Region[]; people: Person[]; profile: BrainProfile | null; brainOptions: FromBrain[]; planDone: Record<string, boolean>; map: MapData | null; timeline: TimelineItem[]; places: string[] };
 type Post = (b: Record<string, unknown>, ok?: string) => Promise<any>;
 
 const card = 'rounded-2xl border border-[#dbe4f3] bg-white p-4 shadow-[0_12px_28px_-18px_rgba(11,31,77,0.22)]';
@@ -76,20 +79,22 @@ export default function ScorecardPage() {
   const [ym, setYm] = useState('');
   const [slug, setSlug] = useState('');
   const [tab, setTab] = useState<Tab>('overview');
+  const [structure, setStructure] = useState(false);
 
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
-    const v = q.get('view'); if (v === 'company' || v === 'team' || v === 'portfolio') setView(v);
+    const v = q.get('view'); if (v === 'company' || v === 'team' || v === 'portfolio') setView(v); if (v === 'structure') setStructure(true);
     const m = q.get('ym'); if (m && /^20\d\d-(0[1-9]|1[0-2])$/.test(m)) setYm(m);
     const d = q.get('d'); if (d) setSlug(d);
     const t = q.get('tab'); if (t === 'score' || t === 'followup' || t === 'overview') setTab(t);
     setReady(true);
   }, []);
-  useEffect(() => { if (ready) setUrl(slug ? { d: slug, ym, tab: tab === 'overview' ? '' : tab } : { view: view || '', ym }); }, [ready, slug, ym, tab, view]);
+  useEffect(() => { if (ready) setUrl(slug ? { d: slug, ym, tab: tab === 'overview' ? '' : tab } : structure ? { view: 'structure' } : { view: view || '', ym }); }, [ready, slug, ym, tab, view, structure]);
 
   if (!ready) return <Shell L={L}><p className="text-sm text-slate-500">{L('Cargando…', 'Loading…')}</p></Shell>;
   if (slug) return <DistributorPage slug={slug} ym={ym} setYm={setYm} tab={tab} setTab={setTab} back={() => { setSlug(''); setTab('overview'); }} L={L} locale={locale} />;
-  return <HomePage view={view} setView={setView} ym={ym} setYm={setYm} open={(s, t) => { setSlug(s); setTab(t || 'overview'); }} L={L} locale={locale} />;
+  if (structure) return <StructurePage back={() => setStructure(false)} open={s => { setStructure(false); setSlug(s); setTab('overview'); }} L={L} />;
+  return <HomePage view={view} setView={setView} ym={ym} setYm={setYm} open={(s, t) => { setSlug(s); setTab(t || 'overview'); }} openStructure={() => setStructure(true)} L={L} locale={locale} />;
 }
 
 function Shell({ children, L, compact }: { children: React.ReactNode; L: (es: string, en: string) => string; compact?: boolean }) {
@@ -103,7 +108,7 @@ function Shell({ children, L, compact }: { children: React.ReactNode; L: (es: st
 
 /* ---------------- inicio ---------------- */
 
-function HomePage({ view, setView, ym, setYm, open, L, locale }: { view: View | ''; setView: (v: View) => void; ym: string; setYm: (m: string) => void; open: (slug: string, tab?: Tab) => void; L: (es: string, en: string) => string; locale: string }) {
+function HomePage({ view, setView, ym, setYm, open, openStructure, L, locale }: { view: View | ''; setView: (v: View) => void; ym: string; setYm: (m: string) => void; open: (slug: string, tab?: Tab) => void; openStructure: () => void; L: (es: string, en: string) => string; locale: string }) {
   const [data, setData] = useState<HomeData | null>(null);
   const [error, setError] = useState('');
   const [adding, setAdding] = useState(false);
@@ -118,7 +123,7 @@ function HomePage({ view, setView, ym, setYm, open, L, locale }: { view: View | 
 
   if (error) return <Shell L={L}><div className={card}><p className="text-sm text-rose-700">{error}</p></div></Shell>;
   if (!data) return <Shell L={L}><p className="text-sm text-slate-500">{L('Cargando…', 'Loading…')}</p></Shell>;
-  const views: [View, string][] = [...(data.me.manager ? [['company', L('Compañía', 'Company')], ['team', L('Mi equipo', 'My team')]] as [View, string][] : []), ['portfolio', L('Mi cartera', 'My portfolio')]];
+  const views: [View, string][] = [...(data.me.manager ? [['company', L('Compañía', 'Company')]] as [View, string][] : []), ...(data.me.manager || data.me.lead ? [['team', L('Mi equipo', 'My team')]] as [View, string][] : []), ['portfolio', L('Mi cartera', 'My portfolio')]];
   const maxVol = Math.max(1, ...data.rows.map(r => r.volume));
   const pending = data.rows.reduce((a, r) => a + r.pending, 0);
   const scope = data.view === 'company' ? L('Nota de la compañía', 'Company grade') : data.view === 'team' ? L('Nota de mi equipo', 'My team grade') : L('Nota de mi cartera', 'My portfolio grade');
@@ -133,6 +138,7 @@ function HomePage({ view, setView, ym, setYm, open, L, locale }: { view: View | 
           <MonthPicker ym={data.ym} onChange={setYm} locale={locale} />
           {data.me.canWrite && <a className={ghost} href={`/api/scorecard?template=mine&view=${data.view}&ym=${data.ym}`}>{L('Bajar plantilla', 'Download template')}</a>}
           {data.me.canWrite && <button type="button" className={ghost} onClick={() => setLoading(a => !a)}>{L('Cargar datos', 'Load data')}</button>}
+          {data.me.manager && <button type="button" className={ghost} onClick={openStructure}>{L('Estructura', 'Company structure')}</button>}
           {data.me.canWrite && <button type="button" className={btn} onClick={() => setAdding(a => !a)}>{L('+ Nuevo distribuidor', '+ New distributor')}</button>}
         </div>
       </div>
@@ -163,7 +169,7 @@ function HomePage({ view, setView, ym, setYm, open, L, locale }: { view: View | 
         {data.rows.length === 0 ? (
           <div className="p-8 text-center">
             <h3 className="text-base font-semibold text-slate-900">{data.view === 'portfolio' ? L('Todavía no tienes distribuidores', 'You have no distributors yet') : L('No hay distribuidores en esta vista', 'No distributors in this view')}</h3>
-            <p className="mx-auto mt-1 max-w-md text-sm text-slate-600">{data.view === 'portfolio' ? L('Crea uno con «+ Nuevo distribuidor» o pide a gerencia que te asigne los tuyos.', 'Create one with “+ New distributor” or ask management to assign yours.') : L('Asigna personas a los distribuidores para ver la vista de equipo.', 'Assign people to distributors to see the team view.')}</p>
+            <p className="mx-auto mt-1 max-w-md text-sm text-slate-600">{data.view === 'portfolio' ? L('Crea uno con «+ Nuevo distribuidor» o pide a gerencia que te asigne los tuyos.', 'Create one with “+ New distributor” or ask management to assign yours.') : L('En «Estructura», di quién reporta a quién y qué regiones cubre cada uno para ver la vista de equipo.', 'In “Company structure”, set who reports to whom and which regions each person covers to see the team view.')}</p>
           </div>
         ) : (
           <table className="w-full min-w-[760px] text-sm">
@@ -229,6 +235,166 @@ function NewDistributor({ regions, fromBrain, L, onDone, onCancel }: { regions: 
       </div>
       <p className="text-xs text-slate-500 sm:col-span-4">{L('Quedas como dueño y responsable. Gerencia lo puede reasignar.', 'You become owner and responsible. Management can reassign it.')}</p>
     </form>
+  );
+}
+
+/* ---------------- Estructura de la empresa (gerencia) ---------------- */
+
+type StRegion = Region & { count: number; covered: string[] };
+type StPerson = Person & { role: string; position: string; reportsTo: string | null; regions: string[] };
+type StDist = { slug: string; name: string; country: string; city: string; region: string; regionConfirmed: boolean; owner: Person | null; responsible: Person | null; zones: string[] };
+type StData = { positions: string[]; regions: StRegion[]; people: StPerson[]; distributors: StDist[] };
+
+function StructurePage({ back, open, L }: { back: () => void; open: (slug: string) => void; L: (es: string, en: string) => string }) {
+  const [data, setData] = useState<StData | null>(null);
+  const [error, setError] = useState('');
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    const r = await fetch('/api/scorecard?structure=1', { cache: 'no-store' }); const d = await r.json().catch(() => ({}));
+    if (!r.ok) { setError(d.error || L('Sin acceso.', 'No access.')); return; } setData(d); setError('');
+  }, [L]);
+  useEffect(() => { load(); }, [load]);
+  const post = useCallback(async (body: Record<string, unknown>, ok?: string) => {
+    setBusy(true); setMsg(null);
+    const r = await fetch('/api/scorecard', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const d = await r.json().catch(() => ({})); setBusy(false);
+    if (!r.ok) { setMsg({ ok: false, text: d.error || L('No se pudo guardar.', 'Could not save.') }); return null; }
+    if (ok) setMsg({ ok: true, text: ok }); await load(); return d;
+  }, [L, load]);
+  if (error) return <Shell L={L} compact><button className={ghost} onClick={back}>‹ Scorecard</button><div className={card}><p className="text-sm text-rose-700">{error}</p></div></Shell>;
+  if (!data) return <Shell L={L} compact><p className="text-sm text-slate-500">{L('Cargando…', 'Loading…')}</p></Shell>;
+  return (
+    <Shell L={L} compact>
+      <button type="button" className="text-sm font-semibold text-[#0a3fbf]" onClick={back}>‹ {L('Todos los distribuidores', 'All distributors')}</button>
+      <div className={card}>
+        <h1 className="text-2xl font-bold text-slate-900">{L('Estructura de la empresa', 'Company structure')}</h1>
+        <p className="mt-1 text-sm text-slate-600">{L('Regiones, puestos, quién reporta a quién y quién lleva cada distribuidor. Un jefe ve los distribuidores de su gente y de las regiones que cubre; solo gerencia cambia esto.', 'Regions, positions, who reports to whom and who handles each distributor. A boss sees the distributors of their people and of the regions they cover; only management changes this.')}</p>
+      </div>
+      {msg && <p className={`text-sm ${msg.ok ? 'text-emerald-700' : 'text-rose-700'}`}>{msg.text}</p>}
+      <RegionsCard data={data} post={post} busy={busy} L={L} />
+      <PeopleCard data={data} post={post} busy={busy} L={L} />
+      <AssignCard data={data} post={post} busy={busy} open={open} L={L} />
+    </Shell>
+  );
+}
+
+function RegionsCard({ data, post, busy, L }: { data: StData; post: Post; busy: boolean; L: (es: string, en: string) => string }) {
+  const [name, setName] = useState(''); const [edit, setEdit] = useState<Record<string, string>>({});
+  return (
+    <section className={card}>
+      <h2 className="text-sm font-semibold text-slate-900">{L('Regiones', 'Regions')}</h2>
+      <ul className="mt-2 divide-y divide-[#eef2f9]">
+        {data.regions.map(r => {
+          const v = edit[r.id] ?? r.name; const dirty = v.trim() !== r.name;
+          return (
+            <li key={r.id} className="flex flex-wrap items-center gap-2 py-2 text-sm">
+              <input className="min-w-[160px] flex-1 rounded-lg border border-[#dbe4f3] px-2 py-1.5" value={v} aria-label={L('Nombre de la región', 'Region name')} onChange={e => setEdit({ ...edit, [r.id]: e.target.value })} />
+              {dirty && <button type="button" className={ghost} disabled={busy || v.trim().length < 2} onClick={async () => { if (await post({ action: 'regionSave', id: r.id, name: v }, L('Región renombrada.', 'Region renamed.'))) setEdit({ ...edit, [r.id]: undefined as any }); }}>{L('Guardar', 'Save')}</button>}
+              <label className="flex items-center gap-1.5 text-xs text-slate-700"><input type="checkbox" checked={r.confirmed} disabled={busy} onChange={e => post({ action: 'regionSave', id: r.id, confirmed: e.target.checked })} />{L('Confirmada', 'Confirmed')}</label>
+              <span className="text-xs text-slate-500">{r.count} {L('distribuidores', 'distributors')}{r.covered.length ? ` · ${L('la cubre', 'covered by')} ${r.covered.join(', ')}` : ''}</span>
+              <button type="button" className="ml-auto text-xs font-semibold text-rose-700 disabled:opacity-40" disabled={busy || r.count > 0} title={r.count > 0 ? L('Primero mueve sus distribuidores', 'Move its distributors first') : ''} onClick={() => { if (window.confirm(L(`¿Borrar la región «${r.name}»?`, `Delete the region “${r.name}”?`))) post({ action: 'regionDelete', id: r.id }, L('Región borrada.', 'Region deleted.')); }}>{L('Borrar', 'Delete')}</button>
+            </li>
+          );
+        })}
+      </ul>
+      <form className="mt-2 flex flex-wrap gap-2" onSubmit={async e => { e.preventDefault(); if (await post({ action: 'region', name }, L('Región creada.', 'Region created.'))) setName(''); }}>
+        <input className={`${input} max-w-xs`} value={name} onChange={e => setName(e.target.value)} placeholder={L('Nueva región (por ejemplo, Central America)', 'New region (for example, Central America)')} aria-label={L('Nueva región', 'New region')} />
+        <button className={ghost} disabled={busy || name.trim().length < 2}>{L('+ Región', '+ Region')}</button>
+      </form>
+    </section>
+  );
+}
+
+function PeopleCard({ data, post, busy, L }: { data: StData; post: Post; busy: boolean; L: (es: string, en: string) => string }) {
+  const [edit, setEdit] = useState<Record<string, { position: string; reportsTo: string; regions: string[] }>>({});
+  const name = (id: string | null) => data.people.find(p => p.id === id)?.name || '';
+  return (
+    <section className={card}>
+      <h2 className="text-sm font-semibold text-slate-900">{L('Personas', 'People')} <span className="font-normal text-slate-500">· {L('puesto, a quién reporta y regiones que cubre', 'position, who they report to and regions they cover')}</span></h2>
+      <datalist id="st-positions">{data.positions.map(x => <option key={x} value={x} />)}</datalist>
+      <ul className="mt-2 divide-y divide-[#eef2f9]">
+        {data.people.map(p => {
+          const e = edit[p.id] || { position: p.position, reportsTo: p.reportsTo || '', regions: p.regions };
+          const dirty = e.position !== p.position || (e.reportsTo || null) !== p.reportsTo || e.regions.join('|') !== p.regions.join('|');
+          const set = (patch: Partial<typeof e>) => setEdit({ ...edit, [p.id]: { ...e, ...patch } });
+          const team = data.people.filter(x => x.reportsTo === p.id).map(x => x.name);
+          return (
+            <li key={p.id} className="space-y-2 py-3 text-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="min-w-[140px] font-semibold text-slate-900">{p.name}</span>{p.role && <Chip tone="slate">{p.role}</Chip>}
+                {team.length > 0 && <span className="text-xs text-slate-500">{L('A cargo', 'Team')}: {team.join(', ')}</span>}
+              </div>
+              <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                <input className="rounded-lg border border-[#dbe4f3] px-2 py-1.5" list="st-positions" value={e.position} onChange={x => set({ position: x.target.value })} placeholder={L('Puesto', 'Position')} aria-label={`${L('Puesto de', 'Position of')} ${p.name}`} />
+                <select className="rounded-lg border border-[#dbe4f3] bg-white px-2 py-1.5" value={e.reportsTo} onChange={x => set({ reportsTo: x.target.value })} aria-label={`${L('Jefe de', 'Boss of')} ${p.name}`}>
+                  <option value="">{L('Reporta a: nadie', 'Reports to: nobody')}</option>
+                  {data.people.filter(x => x.id !== p.id).map(x => <option key={x.id} value={x.id}>{L('Reporta a', 'Reports to')} {x.name}</option>)}
+                </select>
+                {dirty ? <div className="flex gap-2"><button type="button" className={btn} disabled={busy} onClick={async () => { if (await post({ action: 'person', id: p.id, position: e.position, reportsTo: e.reportsTo || null, regions: e.regions }, `${p.name}: ${L('guardado', 'saved')}.`)) setEdit(({ [p.id]: _, ...rest }) => rest); }}>{L('Guardar', 'Save')}</button><button type="button" className={ghost} onClick={() => setEdit(({ [p.id]: _, ...rest }) => rest)}>{L('Deshacer', 'Undo')}</button></div> : <span className="self-center text-xs text-slate-400">{p.reportsTo ? `↑ ${name(p.reportsTo)}` : ''}</span>}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5"><span className="text-xs text-slate-500">{L('Cubre', 'Covers')}:</span>{data.regions.map(r => { const on = e.regions.includes(r.name); return <button key={r.id} type="button" aria-pressed={on} onClick={() => set({ regions: on ? e.regions.filter(x => x !== r.name) : [...e.regions, r.name] })} className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${on ? 'border-[#0a3fbf] bg-[#e8eef9] text-[#0a3fbf]' : 'border-[#dbe4f3] bg-white text-slate-500'}`}>{on ? '✓ ' : ''}{r.name}</button>; })}</div>
+            </li>
+          );
+        })}
+      </ul>
+      {data.people.length === 0 && <p className="mt-2 text-sm text-slate-500">{L('No hay personas activas. Créalas en Usuarios.', 'There are no active people. Create them in Users.')}</p>}
+    </section>
+  );
+}
+
+function AssignCard({ data, post, busy, open, L }: { data: StData; post: Post; busy: boolean; open: (slug: string) => void; L: (es: string, en: string) => string }) {
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [bulk, setBulk] = useState({ owner: '', responsible: '', region: '' });
+  const [only, setOnly] = useState<'all' | 'unassigned'>('all');
+  const rows = data.distributors.filter(d => only === 'all' || !d.owner);
+  const toggle = (slug: string) => { const n = new Set(picked); if (n.has(slug)) n.delete(slug); else n.add(slug); setPicked(n); };
+  const one = (slug: string, patch: Record<string, unknown>) => post({ action: 'bulk', slugs: [slug], ...patch }, L('Guardado.', 'Saved.'));
+  const personSel = (value: string, onChange: (v: string) => void, label: string, empty: string) => (
+    <select className="w-full rounded-lg border border-[#dbe4f3] bg-white px-2 py-1.5 text-sm" value={value} onChange={e => onChange(e.target.value)} aria-label={label}>
+      <option value="">{empty}</option>{data.people.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+    </select>
+  );
+  const unassigned = data.distributors.filter(d => !d.owner).length;
+  return (
+    <section className={card}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-sm font-semibold text-slate-900">{L('Quién lleva cada distribuidor', 'Who handles each distributor')}</h2>
+        <div className="ml-auto flex gap-1.5">{(['all', 'unassigned'] as const).map(v => <button key={v} type="button" onClick={() => setOnly(v)} className={`rounded-full border px-3 py-1 text-xs font-semibold ${only === v ? 'border-[#0a3fbf] bg-[#0a3fbf] text-white' : 'border-[#dbe4f3] bg-white text-slate-600'}`}>{v === 'all' ? L('Todos', 'All') : `${L('Por asignar', 'Unassigned')} (${unassigned})`}</button>)}</div>
+      </div>
+      {picked.size > 0 && (
+        <div className="mt-3 grid gap-2 rounded-xl border border-[#0a3fbf]/30 bg-[#f2f6fd] p-3 sm:grid-cols-4">
+          <p className="text-sm font-semibold text-slate-800 sm:col-span-4">{picked.size} {L('elegidos: cambiar a todos', 'picked: change all of them')}</p>
+          {personSel(bulk.owner, v => setBulk({ ...bulk, owner: v }), L('Dueño', 'Owner'), L('Dueño: sin cambio', 'Owner: no change'))}
+          {personSel(bulk.responsible, v => setBulk({ ...bulk, responsible: v }), L('Responsable', 'Responsible'), L('Responsable: sin cambio', 'Responsible: no change'))}
+          <select className="w-full rounded-lg border border-[#dbe4f3] bg-white px-2 py-1.5 text-sm" value={bulk.region} onChange={e => setBulk({ ...bulk, region: e.target.value })} aria-label={L('Región', 'Region')}><option value="">{L('Región: sin cambio', 'Region: no change')}</option>{data.regions.map(r => <option key={r.id} value={r.name}>{r.name}</option>)}</select>
+          <div className="flex gap-2">
+            <button type="button" className={btn} disabled={busy || (!bulk.owner && !bulk.responsible && !bulk.region)} onClick={async () => { const r = await post({ action: 'bulk', slugs: [...picked], ...(bulk.owner ? { owner: bulk.owner } : {}), ...(bulk.responsible ? { responsible: bulk.responsible } : {}), ...(bulk.region ? { region: bulk.region } : {}) }); if (r) { setPicked(new Set()); setBulk({ owner: '', responsible: '', region: '' }); } }}>{L('Aplicar', 'Apply')}</button>
+            <button type="button" className={ghost} onClick={() => setPicked(new Set())}>{L('Cancelar', 'Cancel')}</button>
+          </div>
+        </div>
+      )}
+      <div className="mt-3 overflow-x-auto">
+        <table className="w-full min-w-[720px] text-sm">
+          <thead><tr className="text-left text-[11px] uppercase tracking-wide text-slate-500">
+            <th className="w-8 py-2"><input type="checkbox" aria-label={L('Elegir todos', 'Pick all')} checked={rows.length > 0 && rows.every(r => picked.has(r.slug))} onChange={e => setPicked(e.target.checked ? new Set(rows.map(r => r.slug)) : new Set())} /></th>
+            <th className="py-2">{L('Distribuidor', 'Distributor')}</th><th className="px-2 py-2">{L('Región', 'Region')}</th><th className="px-2 py-2">{L('Dueño', 'Owner')}</th><th className="px-2 py-2">{L('Responsable', 'Responsible')}</th>
+          </tr></thead>
+          <tbody>
+            {rows.map(d => (
+              <tr key={d.slug} className="border-t border-[#eef2f9]">
+                <td className="py-2"><input type="checkbox" checked={picked.has(d.slug)} onChange={() => toggle(d.slug)} aria-label={d.name} /></td>
+                <td className="py-2 pr-2"><button type="button" className="text-left font-semibold text-slate-900 hover:text-[#0a3fbf]" onClick={() => open(d.slug)}>{d.name}</button><p className="text-xs text-slate-500">{[d.city, d.country].filter(Boolean).join(', ')}{d.zones.length ? ` · ${d.zones.join(', ')}` : ''}</p></td>
+                <td className="px-2 py-2"><select className="w-full rounded-lg border border-[#dbe4f3] bg-white px-2 py-1.5 text-sm" value={d.region} disabled={busy} onChange={e => one(d.slug, { region: e.target.value })} aria-label={`${L('Región de', 'Region of')} ${d.name}`}><option value="">–</option>{data.regions.map(r => <option key={r.id} value={r.name}>{r.name}</option>)}</select></td>
+                <td className="px-2 py-2">{personSel(d.owner?.id || '', v => one(d.slug, { owner: v || null }), `${L('Dueño de', 'Owner of')} ${d.name}`, L('Por asignar', 'Unassigned'))}</td>
+                <td className="px-2 py-2">{personSel(d.responsible?.id || '', v => one(d.slug, { responsible: v || null }), `${L('Responsable de', 'Responsible for')} ${d.name}`, '–')}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {rows.length === 0 && <p className="py-4 text-center text-sm text-slate-500">{L('Todos tienen dueño.', 'All have an owner.')}</p>}
+      </div>
+    </section>
   );
 }
 
@@ -365,6 +531,7 @@ function Overview({ data, ms, post, busy, L, locale }: { data: DistData; ms: Mon
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-4">{tiles.map(([k, v]) => <div key={k} className={card}><p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{k}</p><p className="mt-2 text-xl font-bold text-slate-900">{v}</p></div>)}</div>
       <BrainCard data={data} post={post} busy={busy} L={L} locale={locale} />
+      <DistributorMap data={data} post={post} busy={busy} L={L} />
       {!ms.active && <div className={`${card} text-sm text-slate-600`}>{L('Este mes todavía no tiene valores. Ve a Score para cargarlos.', 'This month has no values yet. Go to Score to enter them.')}</div>}
       <div className="grid gap-4 lg:grid-cols-2">
         <div className={card}>
@@ -555,12 +722,12 @@ function LoadPanel({ d, ym, onDone, L, locale }: { d?: string; ym: string; onDon
 /* ---------------- Ficha del Cerebro ---------------- */
 
 function BrainCard({ data, post, busy, L, locale }: { data: DistData; post: Post; busy: boolean; L: (es: string, en: string) => string; locale: string }) {
-  const p = data.profile; const [pick, setPick] = useState('');
+  const p = data.profile; const [pick, setPick] = useState(''); const [showClients, setShowClients] = useState(false);
   const h = <h3 className="text-sm font-semibold text-slate-900">{L('Ficha en el Cerebro', 'Brain profile')}</h3>;
   if (!p) return (
     <div className={card}>
       {h}
-      <p className="mt-1 text-sm text-slate-600">{L('Este distribuidor todavía no está enlazado a una ficha del Cerebro. Al enlazarlo se ven aquí sus marcas, clientes, contactos y seguimiento, y la nota de cada mes cerrado pasa a su ficha.', 'This distributor is not linked to a Brain profile yet. Once linked, its brands, clients, contacts and follow-up show here, and each closed month’s grade goes to its profile.')}</p>
+      <p className="mt-1 text-sm text-slate-600">{L('Este distribuidor todavía no está enlazado a una ficha del Cerebro. Al enlazarlo se ven aquí sus marcas, clientes, contacto y seguimiento, y la nota de cada mes cerrado pasa a su ficha.', 'This distributor is not linked to a Brain profile yet. Once linked, its brands, clients, contact and follow-up show here, and each closed month’s grade goes to its profile.')}</p>
       {data.canEdit && data.brainOptions.length > 0 && (
         <div className="mt-3 flex flex-wrap gap-2">
           <select className="rounded-xl border border-[#dbe4f3] bg-white px-3 py-2 text-sm" value={pick} onChange={e => setPick(e.target.value)} aria-label="Brain profile">
@@ -574,45 +741,175 @@ function BrainCard({ data, post, busy, L, locale }: { data: DistData; post: Post
   );
   if (p.locked) return <div className={card}>{h}<p className="mt-1 text-sm text-slate-600">🔒 {L('Su ficha en el Cerebro es privada.', 'Its Brain profile is private.')}</p></div>;
   const openTasks = p.tasks.filter(t => !t.done);
-  const Sec = ({ title, children }: { title: string; children: React.ReactNode }) => <div className="min-w-0"><p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">{title}</p><div className="space-y-1 text-sm text-slate-800">{children}</div></div>;
+  const clients = p.clients.filter(c => !c.channel), channels = p.clients.filter(c => c.channel);
   const date = (d: string) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString(locale, { day: 'numeric', month: 'short' }) : '');
+  const where = [p.city.split(/\s*\/\s*/)[0], p.country].filter(Boolean).join(', ');
+  const pay = p.paymentDays != null ? `${p.paymentDays} ${L('días', 'days')}` : p.paymentTerms.slice(0, 40);
+  const contact = p.contacts[0];
+  const Fact = ({ k, children }: { k: string; children: React.ReactNode }) => <div className="min-w-0"><p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{k}</p><div className="mt-0.5 text-sm text-slate-800">{children}</div></div>;
+  const more = !!(p.address || p.market || p.orderFrequency || p.incoterm || p.people.length || p.projects.length || p.lastEmail || p.notes || (contact && p.contacts.length > 1));
   return (
     <div className={card}>
-      <div className="mb-3 flex flex-wrap items-baseline gap-2">{h}<span className="text-xs text-slate-500">{p.title}</span><a href={p.openUrl} className="ml-auto text-sm font-semibold text-[#0a3fbf]">{L('Abrir en el Cerebro', 'Open in the Brain')} →</a></div>
-      <div className="grid gap-4 sm:grid-cols-3">
-        <Sec title={L('Quién es', 'Who they are')}>
-          <p>{[p.city, p.country].filter(Boolean).join(', ') || '–'}</p>
-          {p.address && <p className="text-xs text-slate-500">{p.address}</p>}
-          {p.market && <p className="text-xs text-slate-600">{L('Mercado', 'Market')}: {p.market}</p>}
-          {p.paymentTerms && <p className="text-xs text-slate-600">{L('Pago', 'Payment')}: {p.paymentTerms}</p>}
-          {p.orderFrequency && <p className="text-xs text-slate-600">{L('Pedidos', 'Orders')}: {p.orderFrequency}</p>}
-          {p.incoterm && <p className="text-xs text-slate-600">Incoterm: {p.incoterm}</p>}
-        </Sec>
-        <Sec title={L('Qué carga y a quién vende', 'What they carry and who they sell to')}>
-          <div className="flex flex-wrap gap-1">{p.brands.length ? p.brands.map(b => <Chip key={b}>{b}</Chip>) : <span className="text-slate-500">{L('Sin marcas en la ficha', 'No brands in the profile')}</span>}</div>
-          {p.clients.length > 0 && <p className="text-xs text-slate-600">{L('Clientes y canales', 'Clients and channels')} ({p.clients.length}): {p.clients.slice(0, 8).map(c => c.name).join(', ')}{p.clients.length > 8 ? '…' : ''}</p>}
-          {p.projects.length > 0 && <p className="text-xs text-slate-600">{L('Proyectos', 'Projects')}: {p.projects.join(', ')}</p>}
-        </Sec>
-        <Sec title={L('Gente y seguimiento', 'People and follow-up')}>
-          {p.contacts.map(c => <p key={c.name}><b>{c.name}</b>{c.email && <span className="select-all text-xs text-slate-600"> · {c.email}</span>}{c.phone && <span className="select-all text-xs text-slate-600"> · {c.phone}</span>}</p>)}
-          {p.people.length > 0 && <p className="text-xs text-slate-600">{L('Con quién coordina', 'Works with')}: {p.people.map(x => x.name).join(', ')}</p>}
-          {p.lastEmail && <p className="text-xs text-slate-600">{L('Último correo', 'Last email')} {date(p.lastEmail.date)}: {p.lastEmail.subject}</p>}
-          {p.nextFollowup && <p className="text-xs font-semibold text-[#0a3fbf]">{L('Próximo seguimiento', 'Next follow-up')} {date(p.nextFollowup.date)}: {p.nextFollowup.action}</p>}
-        </Sec>
+      <div className="mb-3 flex flex-wrap items-baseline gap-x-2 gap-y-1">{h}<a href={p.openUrl} className="ml-auto text-sm font-semibold text-[#0a3fbf]">{L('Abrir en el Cerebro', 'Open in the Brain')} →</a></div>
+      <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Fact k={L('Dónde', 'Where')}>{where || '–'}</Fact>
+        <Fact k={L('Plazo de pago', 'Payment terms')}>{pay || '–'}</Fact>
+        <Fact k={L('Marcas', 'Brands')}><div className="flex flex-wrap gap-1">{p.brands.length ? <>{p.brands.slice(0, 5).map(b => <Chip key={b}>{b}</Chip>)}{p.brands.length > 5 && <Chip tone="slate">+{p.brands.length - 5}</Chip>}</> : <span className="text-slate-500">–</span>}</div></Fact>
+        <Fact k={L('Clientes activos', 'Active clients')}>
+          {p.clients.length ? <button type="button" className="font-semibold text-[#0a3fbf]" aria-expanded={showClients} onClick={() => setShowClients(x => !x)}>{clients.length}{channels.length > 0 && <span className="font-normal text-slate-600"> · {channels.length} {L(channels.length === 1 ? 'canal' : 'canales', channels.length === 1 ? 'channel' : 'channels')}</span>} {showClients ? '▴' : '▾'}</button> : <span className="text-slate-500">{L('Ninguno en la ficha', 'None in the profile')}</span>}
+        </Fact>
       </div>
-      {p.notes && <p className="mt-3 line-clamp-3 text-sm text-slate-600">{p.notes}</p>}
-      {(p.recent.length > 0 || openTasks.length > 0) && (
-        <div className="mt-3 grid gap-4 sm:grid-cols-2">
-          {p.recent.length > 0 && <Sec title={L('Lo último', 'Latest')}>{p.recent.map((r, i) => <p key={i} className="text-xs text-slate-700"><span className="text-slate-500">{date(r.date)}</span> · {r.summary}</p>)}</Sec>}
-          {openTasks.length > 0 && <Sec title={L('Tareas abiertas', 'Open tasks')}>{openTasks.slice(0, 5).map(t => <p key={t.id} className="text-xs text-slate-700">○ {t.title}{t.dueDate && <span className="text-slate-500"> · {date(t.dueDate)}</span>}</p>)}<a href="/tasks" className="text-xs font-semibold text-[#0a3fbf]">{L('Ver en Tasks', 'See in Tasks')} →</a></Sec>}
+      {showClients && p.clients.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5 rounded-xl bg-[#f7f9fe] p-2">
+          {p.clients.map(c => <a key={c.id} href={`/cerebro?node=${encodeURIComponent(c.id)}`} className="rounded-full border border-[#dbe4f3] bg-white px-2.5 py-1 text-xs text-slate-700 hover:border-[#0a3fbf]">{c.name}{c.channel && <span className="text-slate-400"> · {L('canal', 'channel')}</span>}</a>)}
         </div>
       )}
-      {p.photos.length > 0 && (
-        <div className="mt-3 flex gap-2 overflow-x-auto">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          {p.photos.map(src => <img key={src} src={src} alt="" loading="lazy" className="h-16 w-auto rounded-lg border border-[#dbe4f3] bg-white object-contain" />)}
+      <div className="mt-3 grid gap-x-6 gap-y-3 border-t border-[#eef2f9] pt-3 sm:grid-cols-2">
+        <Fact k={L('Contacto principal', 'Main contact')}>{contact ? <p className="truncate"><b>{contact.name}</b>{contact.email && <span className="select-all text-slate-600"> · {contact.email}</span>}{contact.phone && <span className="select-all text-slate-600"> · {contact.phone}</span>}</p> : <span className="text-slate-500">–</span>}</Fact>
+        <Fact k={L('Próximo seguimiento', 'Next follow-up')}>{p.nextFollowup ? <p className="truncate" title={p.nextFollowup.action}><b className="text-[#0a3fbf]">{date(p.nextFollowup.date)}</b> · {p.nextFollowup.action || L('Seguimiento', 'Follow-up')}</p> : <span className="text-slate-500">–</span>}</Fact>
+        <Fact k={L('Lo último', 'Latest')}>{p.recent.length ? p.recent.slice(0, 2).map((r, i) => <p key={i} className="truncate" title={r.summary}><span className="text-slate-500">{date(r.date)}</span> · {r.summary}</p>) : <span className="text-slate-500">–</span>}</Fact>
+        <Fact k={L('Tareas abiertas', 'Open tasks')}>{openTasks.length ? <a href="/tasks" className="font-semibold text-[#0a3fbf]">{openTasks.length} {L(openTasks.length === 1 ? 'abierta' : 'abiertas', 'open')} →</a> : <span className="text-slate-500">{L('Ninguna', 'None')}</span>}</Fact>
+      </div>
+      {more && (
+        <details className="mt-3 border-t border-[#eef2f9] pt-2 text-sm">
+          <summary className="cursor-pointer text-xs font-semibold text-slate-500">{L('Más de la ficha', 'More from the profile')}</summary>
+          <div className="mt-2 space-y-1 text-xs text-slate-600">
+            {p.address && <p>{L('Dirección', 'Address')}: {p.address}</p>}
+            {p.market && <p>{L('Mercado', 'Market')}: {p.market}</p>}
+            {(p.orderFrequency || p.incoterm) && <p>{[p.orderFrequency && `${L('Pedidos', 'Orders')}: ${p.orderFrequency}`, p.incoterm && `Incoterm: ${p.incoterm}`].filter(Boolean).join(' · ')}</p>}
+            {p.contacts.length > 1 && <p>{L('Otros contactos', 'Other contacts')}: {p.contacts.slice(1).map(c => c.name).join(', ')}</p>}
+            {p.people.length > 0 && <p>{L('Con quién coordina', 'Works with')}: {p.people.map(x => x.name).join(', ')}</p>}
+            {p.projects.length > 0 && <p>{L('Proyectos', 'Projects')}: {p.projects.join(', ')}</p>}
+            {p.lastEmail && <p>{L('Último correo', 'Last email')} {date(p.lastEmail.date)}: {p.lastEmail.subject}</p>}
+            {p.notes && <p className="line-clamp-4">{p.notes}</p>}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
+/* ---------------- Mapa liviano ---------------- */
+
+type Shape = { name: string; box: [number, number, number, number]; rings: number[][] };
+type Ring = { pts: number[]; box: [number, number, number, number] };
+let SHAPES: Promise<Record<string, { name: string; box: [number, number, number, number]; rings: Ring[] }>> | null = null;
+/** Las siluetas (Natural Earth) se bajan una sola vez, y solo cuando se abre un mapa. */
+function loadShapes() {
+  SHAPES ??= import('@/lib/geoShapes.json').then(mod => {
+    const raw = ((mod as any).default || mod) as Record<string, Shape>;
+    const out: Record<string, { name: string; box: [number, number, number, number]; rings: Ring[] }> = {};
+    for (const [iso, sh] of Object.entries(raw)) out[iso] = { name: sh.name, box: sh.box, rings: sh.rings.map(pts => { let a = 180, b = 90, c = -180, d = -90; for (let i = 0; i < pts.length; i += 2) { a = Math.min(a, pts[i]); c = Math.max(c, pts[i]); b = Math.min(b, pts[i + 1]); d = Math.max(d, pts[i + 1]); } return { pts, box: [a, b, c, d] as [number, number, number, number] }; }) };
+    return out;
+  });
+  return SHAPES;
+}
+
+function DistributorMap({ data, post, busy, L }: { data: DistData; post: Post; busy: boolean; L: (es: string, en: string) => string }) {
+  const m = data.map;
+  const [shapes, setShapes] = useState<Awaited<ReturnType<typeof loadShapes>> | null>(null);
+  const [whole, setWhole] = useState(false);
+  const [sel, setSel] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [zones, setZones] = useState((data.distributor.zones || []).join(', '));
+  // El dibujo usa el ancho real (así las letras no se achican en el celular).
+  const [box, setBox] = useState<HTMLDivElement | null>(null); const [W, setW] = useState(640);
+  useEffect(() => { if (!box) return; const ro = new ResizeObserver(e => { const w = Math.round(e[0].contentRect.width); if (w > 0) setW(w); }); ro.observe(box); return () => ro.disconnect(); }, [box]);
+  useEffect(() => { setZones((data.distributor.zones || []).join(', ')); }, [data.distributor.zones]);
+  useEffect(() => { if (m?.iso) loadShapes().then(setShapes).catch(() => setShapes({})); }, [m?.iso]);
+  if (!m) return null;
+  const head = (
+    <div className="mb-2 flex flex-wrap items-center gap-2">
+      <h3 className="text-sm font-semibold text-slate-900">{L('Mapa', 'Map')} <span className="font-normal text-slate-500">· {m.country || '–'}</span></h3>
+      <div className="ml-auto flex gap-2">
+        {m.iso && <button type="button" className="text-xs font-semibold text-[#0a3fbf]" onClick={() => setWhole(x => !x)}>{whole ? L('Acercar a lo suyo', 'Zoom to activity') : L('Todo el país', 'Whole country')}</button>}
+        {data.canEdit && <button type="button" className="text-xs font-semibold text-[#0a3fbf]" onClick={() => setEditing(x => !x)}>{L('Zonas', 'Zones')}</button>}
+      </div>
+    </div>
+  );
+  const zoneEditor = editing && data.canEdit && (
+    <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={async e => { e.preventDefault(); if (await post({ action: 'update', patch: { zones } }, L('Zonas guardadas.', 'Zones saved.'))) setEditing(false); }}>
+      <div className="min-w-[220px] flex-1"><label className={lbl} htmlFor="mz">{L('Zonas que cubre (separadas por coma)', 'Zones it covers (comma separated)')}</label><input id="mz" className={input} list="mz-places" value={zones} onChange={e => setZones(e.target.value)} placeholder="Toronto, Ontario, Quebec" /><datalist id="mz-places">{data.places.map(x => <option key={x} value={x} />)}</datalist></div>
+      <button className={ghost} disabled={busy}>{L('Guardar zonas', 'Save zones')}</button>
+    </form>
+  );
+  const sh = m.iso && shapes ? shapes[m.iso] : null;
+  if (!m.iso || (shapes && !sh)) return <div className={card}>{head}<p className="text-sm text-slate-500">{m.iso ? L('Todavía no hay mapa para este país.', 'There is no map for this country yet.') : L('Pon el país del distribuidor para ver su mapa.', 'Set the distributor country to see its map.')}</p>{zoneEditor}</div>;
+  if (!sh) return <div className={card}>{head}<div className="h-48 animate-pulse rounded-xl bg-[#f2f6fd]" />{zoneEditor}</div>;
+
+  // Qué se ve: lo suyo (sede, zonas, clientes con lugar) con margen; o todo el país.
+  const placed = m.points.filter(p => p.spot);
+  const spots: { lat: number; lon: number; r: number }[] = [...(m.home ? [{ ...m.home, r: 0 }] : []), ...m.zones.filter(z => z.spot).map(z => ({ ...z.spot!, r: (z.spot!.r || 0) / 111 })), ...placed.map(p => ({ ...p.spot!, r: 0 }))];
+  let [x0, y0, x1, y1] = sh.box;
+  if (!whole && spots.length) {
+    x0 = Math.min(...spots.map(p => p.lon - p.r / Math.cos((p.lat * Math.PI) / 180))); x1 = Math.max(...spots.map(p => p.lon + p.r / Math.cos((p.lat * Math.PI) / 180)));
+    y0 = Math.min(...spots.map(p => p.lat - p.r)); y1 = Math.max(...spots.map(p => p.lat + p.r));
+    const minSpan = 2.5, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    const hy = Math.max((y1 - y0) / 2 * 1.35, minSpan / 2), hx = Math.max((x1 - x0) / 2 * 1.35, minSpan / 2);
+    x0 = cx - hx; x1 = cx + hx; y0 = cy - hy; y1 = cy + hy;
+  }
+  const H = Math.round(Math.min(420, Math.max(240, W * 0.56))), k = Math.cos((((y0 + y1) / 2) * Math.PI) / 180);
+  const sc = Math.min(W / ((x1 - x0) * k), H / (y1 - y0));
+  const ox = (W - (x1 - x0) * k * sc) / 2, oy = (H - (y1 - y0) * sc) / 2;
+  const px = (lon: number) => ox + (lon - x0) * k * sc, py = (lat: number) => oy + (y1 - lat) * sc;
+  const vx0 = x0 - (ox / (k * sc)), vx1 = x1 + (ox / (k * sc)), vy0 = y0 - oy / sc, vy1 = y1 + oy / sc;
+  const paths: { iso: string; d: string }[] = [];
+  for (const [iso, c] of Object.entries(shapes!)) {
+    if (c.box[2] < vx0 || c.box[0] > vx1 || c.box[3] < vy0 || c.box[1] > vy1) continue;
+    let d = '';
+    for (const r of c.rings) { if (r.box[2] < vx0 || r.box[0] > vx1 || r.box[3] < vy0 || r.box[1] > vy1) continue; for (let i = 0; i < r.pts.length; i += 2) d += `${i ? 'L' : 'M'}${px(r.pts[i]).toFixed(1)},${py(r.pts[i + 1]).toFixed(1)}`; d += 'Z'; }
+    if (d) paths.push({ iso, d });
+  }
+  // Clientes muy cerca de la sede o entre sí: se corren alrededor para que cada uno se vea y se pueda tocar.
+  const taken: { x: number; y: number }[] = m.home ? [{ x: px(m.home.lon), y: py(m.home.lat) }] : [];
+  const free = (x: number, y: number) => taken.every(t => Math.hypot(t.x - x, t.y - y) >= 15);
+  const dots = placed.map(p => {
+    const x0p = px(p.spot!.lon), y0p = py(p.spot!.lat); let x = x0p, y = y0p;
+    for (let i = 0; !free(x, y) && i < 60; i++) { const a = i * 0.9, rr = 16 + 4 * Math.floor(i / 7); x = x0p + rr * Math.cos(a); y = y0p + rr * Math.sin(a); }
+    taken.push({ x, y }); return { ...p, x, y, moved: x !== x0p || y !== y0p, ax: x0p, ay: y0p };
+  });
+  const picked = dots.find(d => d.id === sel) || null;
+  const unplaced = m.points.filter(p => !p.spot);
+  const missingZones = m.zones.filter(z => !z.spot);
+  return (
+    <div className={card}>
+      {head}
+      <div ref={setBox}><svg viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full rounded-xl bg-[#eaf2fb]" role="img" aria-label={`Map of ${m.country}`} onClick={() => setSel(null)}>
+        {paths.map(p => <path key={p.iso} d={p.d} fill={p.iso === m.iso ? '#ffffff' : '#f3f5f9'} stroke={p.iso === m.iso ? '#9fb6dc' : '#d5dde9'} strokeWidth={p.iso === m.iso ? 1 : 0.7} strokeLinejoin="round" />)}
+        {m.zones.filter(z => z.spot).map(z => { const r = Math.max(14, ((z.spot!.r || 0) / 111) * sc); return <g key={z.name} pointerEvents="none"><circle cx={px(z.spot!.lon)} cy={py(z.spot!.lat)} r={r} fill="rgba(10,63,191,0.10)" stroke="#0a3fbf" strokeOpacity="0.45" strokeDasharray="4 4" /><text x={px(z.spot!.lon)} y={py(z.spot!.lat) - r - 4} textAnchor="middle" fontSize="11" fontWeight="600" fill="#1b4e9e" paintOrder="stroke" stroke="#eaf2fb" strokeWidth="3">{z.name}</text></g>; })}
+        {dots.map(d => <g key={d.id} role="button" tabIndex={0} aria-label={d.name} className="cursor-pointer outline-none" onClick={e => { e.stopPropagation(); setSel(d.id === sel ? null : d.id); }} onKeyDown={e => { if (e.key === 'Enter') setSel(d.id); }}>
+          {d.moved && <line x1={d.ax} y1={d.ay} x2={d.x} y2={d.y} stroke="#7a8aa3" strokeWidth="1" strokeOpacity="0.6" />}
+          <circle cx={d.x} cy={d.y} r="13" fill="transparent" />
+          <circle cx={d.x} cy={d.y} r={d.id === sel ? 7 : 5.5} fill={d.kind === 'channel' ? '#c47f00' : '#0b7a3b'} stroke="#fff" strokeWidth="2" />
+          <title>{d.name}</title>
+        </g>)}
+        {m.home && <g pointerEvents="none"><circle cx={px(m.home.lon)} cy={py(m.home.lat)} r="8.5" fill="#0a3fbf" stroke="#fff" strokeWidth="2.5" /><text x={px(m.home.lon) + 12} y={py(m.home.lat) + 4} fontSize="12" fontWeight="700" fill="#0b1f4d" paintOrder="stroke" stroke="#eaf2fb" strokeWidth="3">{m.home.label}</text></g>}
+      </svg></div>
+      {picked && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-[#dbe4f3] bg-[#f7f9fe] px-3 py-2 text-sm">
+          <span className="font-semibold text-slate-900">{picked.name}</span><span className="text-xs text-slate-500">{picked.kind === 'channel' ? L('Canal', 'Channel') : L('Cliente', 'Client')} · {picked.spot?.name}</span>
+          <a href={picked.url} className="ml-auto text-xs font-semibold text-[#0a3fbf]">{L('Abrir en el Cerebro', 'Open in the Brain')} →</a>
         </div>
       )}
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+        <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-[#0a3fbf] align-middle" />{L('Distribuidor', 'Distributor')}</span>
+        <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-[#0b7a3b] align-middle" />{L('Cliente', 'Client')}</span>
+        <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-[#c47f00] align-middle" />{L('Canal', 'Channel')}</span>
+        <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full border border-dashed border-[#0a3fbf] bg-[#dfe8f7] align-middle" />{L('Zona', 'Zone')}</span>
+        {!m.home && <span className="text-amber-700">{L('Sin ciudad conocida para la sede.', 'No known city for its base.')}</span>}
+        {!m.zones.length && <span>{data.canEdit ? L('Sin zonas: tócalas en «Zonas».', 'No zones yet: add them in “Zones”.') : L('Sin zonas.', 'No zones yet.')}</span>}
+      </div>
+      {(unplaced.length > 0 || missingZones.length > 0) && (
+        <details className="mt-2 text-xs text-slate-600">
+          <summary className="cursor-pointer font-semibold text-slate-500">{L('Sin ubicación en el mapa', 'Not on the map')} ({unplaced.length + missingZones.length})</summary>
+          <div className="mt-1 flex flex-wrap gap-1.5">
+            {missingZones.map(z => <span key={z.name} className="rounded-full border border-dashed border-[#9fb6dc] px-2 py-0.5">{L('Zona', 'Zone')}: {z.name}</span>)}
+            {unplaced.map(p => <a key={p.id} href={p.url} className="rounded-full border border-[#dbe4f3] bg-white px-2 py-0.5 hover:border-[#0a3fbf]">{p.name}</a>)}
+          </div>
+          <p className="mt-1 text-slate-500">{L('Salen en el mapa cuando su ficha tiene una ciudad conocida.', 'They show on the map once their profile has a known city.')}</p>
+        </details>
+      )}
+      {zoneEditor}
     </div>
   );
 }
@@ -794,14 +1091,64 @@ function FollowUp({ data, post, busy, L, locale }: { data: DistData; post: Post;
   return (
     <div className="space-y-4">
     <ActionPlan data={data} post={post} busy={busy} L={L} locale={locale} />
-    <div className={card}>
-      <h3 className="mb-3 text-sm font-semibold text-slate-900">{L('Historial', 'History')}</h3>
-      {data.log.length === 0 ? <p className="text-sm text-slate-500">{L('Todavía no hay cambios.', 'No changes yet.')}</p> : (
-        <ul className="divide-y divide-[#eef2f9] text-sm">
+    <Timeline data={data} L={L} locale={locale} />
+    <details className={card}>
+      <summary className="cursor-pointer text-sm font-semibold text-slate-900">{L('Quién cambió qué en el scorecard', 'Who changed what in the scorecard')} <span className="font-normal text-slate-500">({data.log.length})</span></summary>
+      {data.log.length === 0 ? <p className="mt-3 text-sm text-slate-500">{L('Todavía no hay cambios.', 'No changes yet.')}</p> : (
+        <ul className="mt-3 divide-y divide-[#eef2f9] text-sm">
           {data.log.map((e, i) => <li key={i} className="flex flex-wrap gap-x-3 py-2"><span className="w-36 shrink-0 text-xs text-slate-500">{new Date(e.at).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })}</span><span className="font-semibold text-slate-700">{e.by}</span>{e.ym && <span className="text-xs text-slate-500">{monthName(e.ym, locale, 'short')} {e.ym.slice(0, 4)}</span>}<span className="min-w-0 flex-1 text-slate-800">{say(e)}</span></li>)}
         </ul>
       )}
+    </details>
     </div>
+  );
+}
+
+const TL_KIND: Record<TimelineItem['kind'], { en: string; es: string; dot: string }> = {
+  grade: { en: 'Grade', es: 'Nota', dot: 'bg-[#0a3fbf]' }, plan: { en: 'Action', es: 'Acción', dot: 'bg-[#6b4fd8]' }, email: { en: 'Email', es: 'Correo', dot: 'bg-[#0b7a3b]' },
+  meeting: { en: 'Meeting', es: 'Reunión', dot: 'bg-[#c47f00]' }, visit: { en: 'Visit', es: 'Visita', dot: 'bg-[#b3261e]' }, task: { en: 'Task', es: 'Tarea', dot: 'bg-slate-500' },
+  note: { en: 'Note', es: 'Nota del Cerebro', dot: 'bg-[#7a8aa3]' }, followup: { en: 'Follow-up', es: 'Seguimiento', dot: 'bg-[#0a3fbf]' },
+};
+type TlFilter = 'all' | 'grade' | 'email' | 'meeting' | 'note' | 'task';
+
+/** Línea de tiempo: lo que viene arriba; lo que pasó, por mes. */
+function Timeline({ data, L, locale }: { data: DistData; L: (es: string, en: string) => string; locale: string }) {
+  const [f, setF] = useState<TlFilter>('all'); const [all, setAll] = useState(false);
+  const match = (x: TimelineItem) => f === 'all' || (f === 'grade' ? x.kind === 'grade' || x.kind === 'plan' : f === 'meeting' ? x.kind === 'meeting' || x.kind === 'visit' : f === 'task' ? x.kind === 'task' || x.kind === 'followup' : x.kind === f);
+  const items = (data.timeline || []).filter(match);
+  const coming = items.filter(x => x.upcoming).sort((a, b) => a.date.localeCompare(b.date));
+  const past = items.filter(x => !x.upcoming);
+  const shown = all ? past : past.slice(0, 15);
+  const day = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(locale, { day: 'numeric', month: 'short' });
+  const filters: [TlFilter, string][] = [['all', L('Todo', 'All')], ['grade', L('Notas y acciones', 'Grades and actions')], ['email', L('Correos', 'Emails')], ['meeting', L('Reuniones y visitas', 'Meetings and visits')], ['note', L('Notas del Cerebro', 'Brain notes')], ['task', L('Tareas', 'Tasks')]];
+  const Item = ({ x }: { x: TimelineItem }) => {
+    const k = TL_KIND[x.kind];
+    const sub = [x.due && `${L('vence', 'due')} ${day(x.due)}`, x.detail, x.by].filter(Boolean).join(' · ');
+    const body = <><span className="text-slate-800">{x.kind === 'grade' ? `${L('Mes cerrado', 'Month closed')}: ${x.ym ? monthName(x.ym, locale) : ''} · ${x.title}` : x.title}</span>{x.overdue && <span className="ml-2 align-middle"><Chip tone="amber">{L('Vencida', 'Overdue')}</Chip></span>}{sub && <span className="block text-xs text-slate-500">{sub}</span>}</>;
+    return (
+      <li className="relative flex gap-3 py-2 pl-5">
+        <span className={`absolute left-0 top-3.5 h-2.5 w-2.5 rounded-full ${k.dot}`} />
+        <span className="w-14 shrink-0 text-xs text-slate-500">{day(x.date)}</span>
+        <span className="w-24 shrink-0 text-xs font-semibold text-slate-600">{L(k.es, k.en)}</span>
+        <span className="min-w-0 flex-1 text-sm">{x.url ? <a href={x.url} className="hover:underline">{body}</a> : body}</span>
+      </li>
+    );
+  };
+  let lastMonth = '';
+  return (
+    <div className={card}>
+      <h3 className="text-sm font-semibold text-slate-900">{L('Línea de tiempo', 'Timeline')} <span className="font-normal text-slate-500">· {L('notas, correos, reuniones y lo que viene', 'grades, emails, meetings and what is coming')}</span></h3>
+      <div className="mt-2 flex flex-wrap gap-1.5">{filters.map(([v, label]) => <button key={v} type="button" onClick={() => setF(v)} className={`rounded-full border px-3 py-1 text-xs font-semibold ${f === v ? 'border-[#0a3fbf] bg-[#0a3fbf] text-white' : 'border-[#dbe4f3] bg-white text-slate-600'}`}>{label}</button>)}</div>
+      {coming.length > 0 && <div className="mt-3"><p className="text-[11px] font-semibold uppercase tracking-wide text-[#0a3fbf]">{L('Lo que viene', 'Coming up')}</p><ul className="border-l-2 border-[#dbe4f3]">{coming.map((x, i) => <Item key={`c${i}`} x={x} />)}</ul></div>}
+      {past.length === 0 && coming.length === 0 ? <p className="mt-3 text-sm text-slate-500">{data.profile ? L('Todavía no hay nada en esta vista.', 'Nothing here yet.') : L('Al enlazar su ficha del Cerebro, aquí salen sus correos, reuniones y notas.', 'Once linked to its Brain profile, its emails, meetings and notes show here.')}</p> : (
+        <ul className="mt-3">
+          {shown.map((x, i) => {
+            const mo = x.date.slice(0, 7); const headr = mo !== lastMonth; lastMonth = mo;
+            return <React.Fragment key={i}>{headr && <li className="pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">{monthName(mo, locale)}</li>}<Item x={x} /></React.Fragment>;
+          })}
+        </ul>
+      )}
+      {past.length > shown.length && <button type="button" className="mt-2 text-xs font-semibold text-[#0a3fbf]" onClick={() => setAll(true)}>{L(`Ver todo (${past.length})`, `See all (${past.length})`)}</button>}
     </div>
   );
 }

@@ -142,6 +142,8 @@ export interface Distributor {
   volume: Record<string, number>;
   /** Plazo de pago acordado, en días (para «días de atraso»). */
   paymentTerms: number | null;
+  /** Zonas que cubre dentro de su país (ciudades, provincias o estados: «Toronto», «Ontario»). Salen en el mapa. */
+  zones?: string[];
   source: 'original' | 'created'; createdAt: string; createdBy: Person | null; active: boolean;
 }
 export type ValueSource = 'manual' | 'original' | 'brain' | 'agent' | 'file' | 'powerbi' | 'storecheck' | 'email';
@@ -159,6 +161,9 @@ export interface MonthRec {
 export interface PlanItem { id: string; ym: string; text: string; due: string | null; taskId: string | null; by: string; at: string }
 export interface Book { slug: string; months: Record<string, MonthRec>; plan?: PlanItem[] }
 export interface Region { id: string; name: string; confirmed: boolean }
+/** Estructura de la empresa (la escribe gerencia): puesto de cada persona, a quién reporta y qué regiones cubre. */
+export interface StructurePerson { position: string; reportsTo: string | null; regions: string[] }
+export interface Structure { people: Record<string, StructurePerson> }
 
 // ---------------- meses ----------------
 
