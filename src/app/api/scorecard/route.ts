@@ -18,7 +18,8 @@ import { XlsxError, readXlsx, writeXlsx } from '@/lib/xlsx';
 import { getConnection } from '@/lib/connections/store';
 import { msReady, saveToOneDrive } from '@/lib/connections/microsoft';
 import { brainDistributors, daysFrom, findNode, gradeToFiche, mapOf, planTask, planTaskDone, profileOf, taskStates, timelineOf, unlinkedBrainDistributors } from '@/lib/scorecardBrain';
-import { canSee, inMyTeam, people, who } from './auth';
+import { canManageAccess, canSee, inMyTeam, people, who } from './auth';
+import { SC_ROLES, accessRows, countryOptions, coversIt, readAccessLog, setAccess, undoAccess, undoable } from '@/lib/scorecardAccess';
 export const dynamic = 'force-dynamic';
 
 const fail = (e: unknown) => e instanceof ScorecardError
@@ -28,12 +29,18 @@ const noSession = () => NextResponse.json({ error: 'Sign in to continue.' }, { s
 const vol = (d: Distributor, ym: string) => d.volume?.[ym.slice(0, 4)] || 0;
 const LINKER = { id: 'scorecard', name: 'Brain link' };
 
-/** Distribuidores de una vista: la compañía (gerencia), mi equipo (gerencia) o mi cartera. */
-function viewOf(w: Who, all: Distributor[], asked: string | null): { view: 'company' | 'team' | 'portfolio'; list: Distributor[] } {
-  const team = w.manager || hasTeam(w);
-  const view = asked === 'company' && canSeeCompany(w) ? 'company' : asked === 'team' && team ? 'team' : asked === 'portfolio' ? 'portfolio' : canSeeCompany(w) ? 'company' : team ? 'team' : 'portfolio';
-  return { view, list: view === 'company' ? all : view === 'team' ? all.filter(d => inMyTeam(w, d)) : all.filter(d => isMine(w, d)) };
+type View = 'company' | 'countries' | 'team' | 'portfolio';
+const VIEWS: View[] = ['company', 'countries', 'team', 'portfolio'];
+/** Distribuidores de una vista: la compañía (admin y «ve todo»), mis países, mi equipo (estructura) o mi cartera. */
+function viewOf(w: Who, all: Distributor[], asked: string | null): { view: View; list: Distributor[] } {
+  const can: Record<View, boolean> = { company: canSeeCompany(w), countries: !!w.countries?.length, team: canSeeCompany(w) || hasTeam(w), portfolio: true };
+  const view = asked && (VIEWS as string[]).includes(asked) && can[asked as View] ? asked as View : VIEWS.find(v => can[v])!;
+  const list = view === 'company' ? all : view === 'countries' ? all.filter(d => coversIt(w, d)) : view === 'team' ? all.filter(d => inMyTeam(w, d)) : all.filter(d => isMine(w, d));
+  return { view, list };
 }
+const noAccess = () => NextResponse.json({ error: 'You do not have access to the scorecard. Ask a scorecard administrator.' }, { status: 403 });
+/** Lo que la pantalla sabe de quien mira. */
+const meOf = (w: Who) => ({ id: w.id, name: w.name, canWrite: w.canWrite, manager: w.manager, seeAll: canSeeCompany(w), lead: hasTeam(w), countries: w.countries || [], scRole: w.scRole, access: canManageAccess(w) });
 
 // Vistas previas de carga: se guardan aquí 20 minutos y al confirmar se aplica exactamente lo que se vio (nunca lo que mande la pantalla).
 type Cached = { by: string; at: number; items: Item[]; src: ValueSource; signature?: string; mapping?: Record<string, Target> | null };
@@ -77,16 +84,22 @@ function autoLink(list: Distributor[]): Distributor[] {
   });
 }
 
-/** GET ?view=company|team|portfolio&ym= · ?d=slug&ym= (un distribuidor) */
+/** GET ?view=company|countries|team|portfolio&ym= · ?d=slug&ym= (un distribuidor) · ?structure=1 · ?access=1 (People & access) */
 export async function GET(request: NextRequest) {
   const w = who(request); if (!w) return noSession();
   try {
     const q = request.nextUrl.searchParams;
+    if (q.get('access')) {
+      if (!canManageAccess(w)) return NextResponse.json({ error: 'Only scorecard administrators manage access.' }, { status: 403 });
+      const log = readAccessLog(40); const can = undoable(log);
+      return NextResponse.json({ me: meOf(w), roles: SC_ROLES, people: accessRows(), countries: countryOptions(), log: log.map(e => ({ ...e, canUndo: can.has(e.id) })) });
+    }
+    if (w.scRole === 'none') return noAccess();
     const all = autoLink(listDistributors()).filter(d => d.active);
     const visible = all.filter(d => canSee(w, d));
     const ymIn = q.get('ym');
     const ym = isYm(ymIn) ? ymIn : defaultYm(visible.length ? visible : all);
-    const me = { id: w.id, name: w.name, canWrite: w.canWrite, manager: w.manager, lead: hasTeam(w) };
+    const me = meOf(w);
 
     if (q.get('structure')) {
       if (!w.manager) return NextResponse.json({ error: 'Only management sees the company structure.' }, { status: 403 });
@@ -165,11 +178,20 @@ function brainFields(brainId: unknown) {
 export async function POST(request: NextRequest) {
   const w = who(request); if (!w) return noSession();
   if (!sameRequestOrigin(request)) return NextResponse.json({ error: 'Request origin not allowed.' }, { status: 403 });
-  if (!w.canWrite) return NextResponse.json({ error: 'Your profile is read-only.' }, { status: 403 });
+  const b = await request.json().catch(() => null);
+  const by = { id: w.id, name: w.name };
+  const action = String(b?.action || '');
+  // People & access: lo cambian los administradores del scorecard (y Owner o Admin de la app), aunque su propio rol sea de solo ver.
+  if (action === 'access' || action === 'accessUndo') {
+    if (!canManageAccess(w)) return NextResponse.json({ error: 'Only scorecard administrators manage access.' }, { status: 403 });
+    try {
+      const e = action === 'access' ? setAccess(String(b?.id || ''), { role: b?.role, edit: b?.edit, countries: b?.countries }, by) : undoAccess(String(b?.logId || ''), by);
+      return NextResponse.json({ ok: true, change: e });
+    } catch (e) { return fail(e); }
+  }
+  if (w.scRole === 'none') return noAccess();
+  if (!w.canWrite) return NextResponse.json({ error: 'Your scorecard access is view-only.' }, { status: 403 });
   try {
-    const b = await request.json().catch(() => null);
-    const by = { id: w.id, name: w.name };
-    const action = String(b?.action || '');
     if (action === 'create') {
       const input = b?.distributor || {};
       const bf = input.brainId ? brainFields(input.brainId) : null;

@@ -342,11 +342,11 @@ export function addPlan(slug: string, ym: string, text: unknown, due: unknown, t
 // ---------------- avisos para el tablero de inicio ----------------
 
 export interface ScorecardAlerts { month: string; toScore: number; toClose: number; toAccept: number; drops: { slug: string; name: string; from: Grade; to: Grade }[] }
-/** Lo que espera a esta persona en SUS distribuidores: el mes pasado sin calificar o sin cerrar, valores por aceptar y caídas de letra. */
+/** Lo que espera a esta persona en SUS distribuidores (los que lleva y los de sus países): el mes pasado sin calificar o sin cerrar, valores por aceptar y caídas de letra. */
 export function alertsFor(w: Who, now = new Date()): ScorecardAlerts {
   const month = addMonths(ymOf(now), -1);
   const out: ScorecardAlerts = { month, toScore: 0, toClose: 0, toAccept: 0, drops: [] };
-  for (const d of listDistributors().filter(x => x.active && isMine(w, x))) {
+  for (const d of listDistributors().filter(x => x.active && (isMine(w, x) || !!w.covers?.(x)))) {
     const b = getBook(d.slug);
     if (!isActive(b, month)) out.toScore++;
     else if (!b.months[month]?.closed) out.toClose++;
@@ -366,14 +366,20 @@ export function alertsFor(w: Who, now = new Date()): ScorecardAlerts {
 export interface ScorecardSummary { distributor: string; url: string; month: string | null; score: number | null; grade: Grade | null; delta: number | null; prev: string | null; closed: boolean; pending: number; focus: string[]; groups: { name: string; score: number | null; grade: Grade | null }[] }
 /**
  * El scorecard de la ficha de un distribuidor, para la consulta del Cerebro («¿cómo va Morgan Williams?»).
- * Gerencia y quien lo lleva ven el último mes con nota; los demás (y un agente sin persona), solo el último mes cerrado,
- * que es lo mismo que ya está en la ficha.
+ * Quien ve todo en el scorecard (admin, «ve todo»), quien lo lleva y quien cubre su país ven el último mes con nota;
+ * los demás (y un agente sin persona), solo el último mes cerrado, que es lo mismo que ya está en la ficha.
  */
 export function summaryForNode(node: { id: string; title: string }, viewer?: { id?: string; role?: string } | null): ScorecardSummary | null {
   const list = listDistributors().filter(d => d.active);
   const d = list.find(x => x.brainId && x.brainId.toLowerCase() === node.id.toLowerCase()) || list.find(x => !x.brainId && coreName(x.name) === coreName(node.title));
   if (!d) return null;
-  const full = !!viewer && (['Owner', 'Admin', 'Gerente'].includes(String(viewer.role || '')) || d.owner?.id === viewer.id || d.responsible?.id === viewer.id);
+  const full = (() => {
+    if (!viewer?.id) return false;
+    // Se carga aquí (no arriba) porque scorecardAccess usa este módulo.
+    const { whoOfAccountId } = require('./scorecardAccess') as typeof import('./scorecardAccess');
+    const w = whoOfAccountId(viewer.id, viewer.role);
+    return !!w && w.scRole !== 'none' && (!!w.seeAll || isMine(w, d) || !!w.covers?.(d));
+  })();
   const b = getBook(d.slug);
   const months = Object.keys(b.months).filter(m => (full ? isActive(b, m) : !!b.months[m]?.closed)).sort();
   const last = months[months.length - 1] || null;

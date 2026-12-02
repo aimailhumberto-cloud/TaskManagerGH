@@ -341,11 +341,27 @@ export const hasOriginalValues = (book: Book | null, ym: string) => Object.value
 
 // ---------------- permisos ----------------
 
-export interface Who { id: string; name: string; role: string; canWrite: boolean; manager: boolean; top: boolean; teams: string[] }
+/**
+ * Rol propio del scorecard («People & access»; lo asigna un administrador en pantalla, ver scorecardAccess.ts).
+ * admin: ve y edita todo, asigna roles, países, estructura y responsables · all: ve todos los países (edita solo con «edit»)
+ * territory: sus países, sus distribuidores y los de su gente · readonly: lo mismo, sin editar · none: no entra.
+ */
+export type ScRole = 'admin' | 'all' | 'territory' | 'readonly' | 'none';
+/**
+ * Quién usa el scorecard. `role` y `top` son los de la app; `manager` = administrador del scorecard.
+ * Los campos de acceso los llena scorecardAccess (whoFrom); si faltan, vale `manager` como antes.
+ */
+export interface Who {
+  id: string; name: string; role: string; canWrite: boolean; manager: boolean; top: boolean; teams: string[];
+  scRole?: ScRole; explicit?: boolean; seeAll?: boolean; editAll?: boolean; countries?: string[];
+  /** ¿El país del distribuidor está entre los que cubre esta persona? */
+  covers?: (d: Distributor) => boolean;
+}
 export const isMine = (w: Who, d: Distributor) => d.owner?.id === w.id || d.responsible?.id === w.id;
-export const canEditDistributor = (w: Who, d: Distributor) => w.canWrite && (w.manager || isMine(w, d));
-/** Vista Company (todos): gerencia. Cada persona ve su cartera; quien no es gerencia solo ve el promedio de la compañía. */
-export const canSeeCompany = (w: Who) => w.manager;
+/** Edita: quien edita todo (admin, o «ve todo» con edición), quien lo lleva y quien cubre su país; siempre que pueda escribir. */
+export const canEditDistributor = (w: Who, d: Distributor) => w.canWrite && ((w.editAll ?? w.manager) || isMine(w, d) || !!w.covers?.(d));
+/** Vista Company (todos los países): admin y «ve todo». Los demás ven lo suyo y solo el promedio de la compañía. */
+export const canSeeCompany = (w: Who) => w.seeAll ?? w.manager;
 
 // ---------------- limpieza ----------------
 

@@ -14,9 +14,10 @@ import { kpiOf, matchDistributor, parseMonth } from '../scorecardLoad';
 // ---------------- quién es (para permisos del scorecard) ----------------
 
 export function whoOfAccount(accountId: string): Who | null {
-  const { getAccount, MANAGER_ROLES, TOP_ROLES } = require('../localAccounts');
+  const { getAccount } = require('../localAccounts');
   const a = getAccount(accountId); if (!a?.isActive) return null;
-  return { id: a.id, name: a.name, role: a.role, canWrite: a.role !== 'Solo lectura', manager: MANAGER_ROLES.includes(a.role), top: TOP_ROLES.includes(a.role), teams: a.teams || [] };
+  const { whoFrom } = require('../scorecardAccess') as typeof import('../scorecardAccess');
+  return whoFrom({ id: a.id, name: a.name, role: a.role, teams: a.teams || [] });
 }
 
 // ---------------- Outlook ----------------

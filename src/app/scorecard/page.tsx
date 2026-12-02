@@ -4,14 +4,15 @@ import PageHero from '@/components/PageHero';
 import { useUiLang } from '@/lib/uiLang';
 import {
   ORIGINAL, SMJ, WHAT_CHANGED, addMonths, cleanNumber, focus, hasOriginalValues, monthsOfYear, movers, prevActive, round1, scaleText, scoreMonth, trend,
-  type Book, type Distributor, type Grade, type Kpi, type KpiResult, type MonthScore, type Person, type Region,
+  type Book, type Distributor, type Grade, type Kpi, type KpiResult, type MonthScore, type Person, type Region, type ScRole,
 } from '@/lib/scorecard';
 
 /* Distributor Scorecard: la nota mensual de cada distribuidor. Inglés primero (la compañía trabaja en inglés), con español. */
 
-type View = 'company' | 'team' | 'portfolio';
+type View = 'company' | 'countries' | 'team' | 'portfolio';
 type Tab = 'overview' | 'score' | 'followup';
-type Me = { id: string; name: string; canWrite: boolean; manager: boolean; lead?: boolean };
+/** manager = administrador del scorecard; seeAll = ve todos los países; access = puede abrir «People & access». */
+type Me = { id: string; name: string; canWrite: boolean; manager: boolean; seeAll?: boolean; lead?: boolean; countries?: string[]; scRole?: ScRole; access?: boolean };
 type Summary = { score: number | null; grade: Grade | null; scored: number; total: number };
 type Row = { slug: string; name: string; short: string; country: string; city: string; region: string; regionConfirmed: boolean; owner: Person | null; responsible: Person | null; source: string; volume: number; linked: boolean; score: number | null; grade: Grade | null; delta: number | null; filled: number; total: number; pending: number; closed: boolean; orig?: { score: number; grade: Grade | null } | null };
 type FromBrain = { id: string; name: string; country: string; city: string; paymentDays: number | null };
@@ -80,21 +81,23 @@ export default function ScorecardPage() {
   const [slug, setSlug] = useState('');
   const [tab, setTab] = useState<Tab>('overview');
   const [structure, setStructure] = useState(false);
+  const [access, setAccess] = useState(false);
 
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
-    const v = q.get('view'); if (v === 'company' || v === 'team' || v === 'portfolio') setView(v); if (v === 'structure') setStructure(true);
+    const v = q.get('view'); if (v === 'company' || v === 'countries' || v === 'team' || v === 'portfolio') setView(v); if (v === 'structure') setStructure(true); if (v === 'access') setAccess(true);
     const m = q.get('ym'); if (m && /^20\d\d-(0[1-9]|1[0-2])$/.test(m)) setYm(m);
     const d = q.get('d'); if (d) setSlug(d);
     const t = q.get('tab'); if (t === 'score' || t === 'followup' || t === 'overview') setTab(t);
     setReady(true);
   }, []);
-  useEffect(() => { if (ready) setUrl(slug ? { d: slug, ym, tab: tab === 'overview' ? '' : tab } : structure ? { view: 'structure' } : { view: view || '', ym }); }, [ready, slug, ym, tab, view, structure]);
+  useEffect(() => { if (ready) setUrl(slug ? { d: slug, ym, tab: tab === 'overview' ? '' : tab } : structure ? { view: 'structure' } : access ? { view: 'access' } : { view: view || '', ym }); }, [ready, slug, ym, tab, view, structure, access]);
 
   if (!ready) return <Shell L={L}><p className="text-sm text-slate-500">{L('Cargando…', 'Loading…')}</p></Shell>;
   if (slug) return <DistributorPage slug={slug} ym={ym} setYm={setYm} tab={tab} setTab={setTab} back={() => { setSlug(''); setTab('overview'); }} L={L} locale={locale} />;
   if (structure) return <StructurePage back={() => setStructure(false)} open={s => { setStructure(false); setSlug(s); setTab('overview'); }} L={L} />;
-  return <HomePage view={view} setView={setView} ym={ym} setYm={setYm} open={(s, t) => { setSlug(s); setTab(t || 'overview'); }} openStructure={() => setStructure(true)} L={L} locale={locale} />;
+  if (access) return <AccessPage back={() => setAccess(false)} L={L} locale={locale} />;
+  return <HomePage view={view} setView={setView} ym={ym} setYm={setYm} open={(s, t) => { setSlug(s); setTab(t || 'overview'); }} openStructure={() => setStructure(true)} openAccess={() => setAccess(true)} L={L} locale={locale} />;
 }
 
 function Shell({ children, L, compact }: { children: React.ReactNode; L: (es: string, en: string) => string; compact?: boolean }) {
@@ -108,7 +111,7 @@ function Shell({ children, L, compact }: { children: React.ReactNode; L: (es: st
 
 /* ---------------- inicio ---------------- */
 
-function HomePage({ view, setView, ym, setYm, open, openStructure, L, locale }: { view: View | ''; setView: (v: View) => void; ym: string; setYm: (m: string) => void; open: (slug: string, tab?: Tab) => void; openStructure: () => void; L: (es: string, en: string) => string; locale: string }) {
+function HomePage({ view, setView, ym, setYm, open, openStructure, openAccess, L, locale }: { view: View | ''; setView: (v: View) => void; ym: string; setYm: (m: string) => void; open: (slug: string, tab?: Tab) => void; openStructure: () => void; openAccess: () => void; L: (es: string, en: string) => string; locale: string }) {
   const [data, setData] = useState<HomeData | null>(null);
   const [error, setError] = useState('');
   const [adding, setAdding] = useState(false);
@@ -123,10 +126,16 @@ function HomePage({ view, setView, ym, setYm, open, openStructure, L, locale }: 
 
   if (error) return <Shell L={L}><div className={card}><p className="text-sm text-rose-700">{error}</p></div></Shell>;
   if (!data) return <Shell L={L}><p className="text-sm text-slate-500">{L('Cargando…', 'Loading…')}</p></Shell>;
-  const views: [View, string][] = [...(data.me.manager ? [['company', L('Compañía', 'Company')]] as [View, string][] : []), ...(data.me.manager || data.me.lead ? [['team', L('Mi equipo', 'My team')]] as [View, string][] : []), ['portfolio', L('Mi cartera', 'My portfolio')]];
+  const seeAll = data.me.seeAll ?? data.me.manager;
+  const views: [View, string][] = [
+    ...(seeAll ? [['company', L('Compañía', 'Company')]] as [View, string][] : []),
+    ...(data.me.countries?.length ? [['countries', L('Mis países', 'My countries')]] as [View, string][] : []),
+    ...(seeAll || data.me.lead ? [['team', L('Mi equipo', 'My team')]] as [View, string][] : []),
+    ['portfolio', L('Mi cartera', 'My portfolio')],
+  ];
   const maxVol = Math.max(1, ...data.rows.map(r => r.volume));
   const pending = data.rows.reduce((a, r) => a + r.pending, 0);
-  const scope = data.view === 'company' ? L('Nota de la compañía', 'Company grade') : data.view === 'team' ? L('Nota de mi equipo', 'My team grade') : L('Nota de mi cartera', 'My portfolio grade');
+  const scope = data.view === 'company' ? L('Nota de la compañía', 'Company grade') : data.view === 'countries' ? L('Nota de mis países', 'My countries grade') : data.view === 'team' ? L('Nota de mi equipo', 'My team grade') : L('Nota de mi cartera', 'My portfolio grade');
 
   return (
     <Shell L={L}>
@@ -139,6 +148,7 @@ function HomePage({ view, setView, ym, setYm, open, openStructure, L, locale }: 
           {data.me.canWrite && <a className={ghost} href={`/api/scorecard?template=mine&view=${data.view}&ym=${data.ym}`}>{L('Bajar plantilla', 'Download template')}</a>}
           {data.me.canWrite && <button type="button" className={ghost} onClick={() => setLoading(a => !a)}>{L('Cargar datos', 'Load data')}</button>}
           {data.me.manager && <button type="button" className={ghost} onClick={openStructure}>{L('Estructura', 'Company structure')}</button>}
+          {data.me.access && <button type="button" className={ghost} onClick={openAccess}>{L('Personas y acceso', 'People & access')}</button>}
           {data.me.canWrite && <button type="button" className={btn} onClick={() => setAdding(a => !a)}>{L('+ Nuevo distribuidor', '+ New distributor')}</button>}
         </div>
       </div>
@@ -169,7 +179,7 @@ function HomePage({ view, setView, ym, setYm, open, openStructure, L, locale }: 
         {data.rows.length === 0 ? (
           <div className="p-8 text-center">
             <h3 className="text-base font-semibold text-slate-900">{data.view === 'portfolio' ? L('Todavía no tienes distribuidores', 'You have no distributors yet') : L('No hay distribuidores en esta vista', 'No distributors in this view')}</h3>
-            <p className="mx-auto mt-1 max-w-md text-sm text-slate-600">{data.view === 'portfolio' ? L('Crea uno con «+ Nuevo distribuidor» o pide a gerencia que te asigne los tuyos.', 'Create one with “+ New distributor” or ask management to assign yours.') : L('En «Estructura», di quién reporta a quién y qué regiones cubre cada uno para ver la vista de equipo.', 'In “Company structure”, set who reports to whom and which regions each person covers to see the team view.')}</p>
+            <p className="mx-auto mt-1 max-w-md text-sm text-slate-600">{data.view === 'portfolio' ? L('Crea uno con «+ Nuevo distribuidor» o pide a gerencia que te asigne los tuyos.', 'Create one with “+ New distributor” or ask management to assign yours.') : data.view === 'countries' ? L(`Todavía no hay distribuidores en ${data.me.countries?.join(', ')}.`, `There are no distributors in ${data.me.countries?.join(', ')} yet.`) : L('En «Estructura», di quién reporta a quién y qué regiones cubre cada uno para ver la vista de equipo.', 'In “Company structure”, set who reports to whom and which regions each person covers to see the team view.')}</p>
           </div>
         ) : (
           <table className="w-full min-w-[760px] text-sm">
@@ -395,6 +405,128 @@ function AssignCard({ data, post, busy, open, L }: { data: StData; post: Post; b
         {rows.length === 0 && <p className="py-4 text-center text-sm text-slate-500">{L('Todos tienen dueño.', 'All have an owner.')}</p>}
       </div>
     </section>
+  );
+}
+
+/* ---------------- People & access (administradores del scorecard) ---------------- */
+
+type AcEntry = { role: ScRole; edit?: boolean; countries: string[] };
+type AcPerson = { id: string; name: string; appRole: string; explicit: boolean; role: ScRole; edit: boolean; countries: string[]; sees: number; edits: number };
+type AcLog = { id: string; at: string; by: string; personName: string; before: AcEntry | null; after: AcEntry | null; undoOf?: string; canUndo: boolean };
+type AcData = { me: Me; roles: ScRole[]; people: AcPerson[]; countries: { name: string; count: number }[]; log: AcLog[] };
+/** Lo de antes, según el rol de la app (igual que en el servidor). */
+const appFallback = (appRole: string): ScRole => (/owner|admin|gerente|manager/i.test(appRole) ? 'admin' : /lectura|read/i.test(appRole) ? 'readonly' : 'territory');
+
+function roleText(r: ScRole, L: (es: string, en: string) => string): string {
+  return { admin: L('Admin del scorecard', 'Scorecard admin'), all: L('Ve todo', 'Sees everything'), territory: L('Por territorio', 'By territory'), readonly: L('Solo lectura', 'Read only'), none: L('Sin acceso', 'No access') }[r];
+}
+function roleHelp(r: ScRole, L: (es: string, en: string) => string): string {
+  return {
+    admin: L('Ve todos los países y edita todo. Asigna roles, países, estructura y responsables.', 'Sees every country and edits everything. Assigns roles, countries, structure and owners.'),
+    all: L('Ve todos los países. Solo mira, salvo que se prenda «También edita».', 'Sees every country. View only, unless “Can also edit” is on.'),
+    territory: L('Ve y trabaja sus países, los distribuidores que lleva y, sin editar, los de su gente.', 'Sees and works their countries and the distributors they handle; their people’s, view only.'),
+    readonly: L('Ve sus países, sus distribuidores y los de su gente, sin editar.', 'Sees their countries, their distributors and their people’s, without editing.'),
+    none: L('No entra al scorecard.', 'Cannot open the scorecard.'),
+  }[r];
+}
+function entryText(e: AcEntry | null, appRole: string | undefined, L: (es: string, en: string) => string): string {
+  if (!e) return L('según su rol de la app', 'from their app role') + (appRole ? ` (${roleText(appFallback(appRole), L)})` : '');
+  return `${roleText(e.role, L)}${e.role === 'all' && e.edit ? ` + ${L('edita', 'edits')}` : ''}${e.countries.length ? `: ${e.countries.join(', ')}` : ''}`;
+}
+
+function AccessPage({ back, L, locale }: { back: () => void; L: (es: string, en: string) => string; locale: string }) {
+  const [data, setData] = useState<AcData | null>(null);
+  const [error, setError] = useState('');
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    const r = await fetch('/api/scorecard?access=1', { cache: 'no-store' }); const d = await r.json().catch(() => ({}));
+    if (!r.ok) { setError(d.error || L('Sin acceso.', 'No access.')); return; } setData(d); setError('');
+  }, [L]);
+  useEffect(() => { load(); }, [load]);
+  const post = useCallback(async (body: Record<string, unknown>, ok?: string) => {
+    setBusy(true); setMsg(null);
+    const r = await fetch('/api/scorecard', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const d = await r.json().catch(() => ({})); setBusy(false);
+    if (!r.ok) { setMsg({ ok: false, text: d.error || L('No se pudo guardar.', 'Could not save.') }); return null; }
+    if (ok) setMsg({ ok: true, text: ok }); await load(); return d;
+  }, [L, load]);
+  if (error) return <Shell L={L} compact><button className={ghost} onClick={back}>‹ Scorecard</button><div className={card}><p className="text-sm text-rose-700">{error}</p></div></Shell>;
+  if (!data) return <Shell L={L} compact><p className="text-sm text-slate-500">{L('Cargando…', 'Loading…')}</p></Shell>;
+  const appRoleOf = (name: string) => data.people.find(p => p.name === name)?.appRole;
+  return (
+    <Shell L={L} compact>
+      <button type="button" className="text-sm font-semibold text-[#0a3fbf]" onClick={back}>‹ {L('Todos los distribuidores', 'All distributors')}</button>
+      <div className={card}>
+        <h1 className="text-2xl font-bold text-slate-900">{L('Personas y acceso', 'People & access')}</h1>
+        <p className="mt-1 text-sm text-slate-600">{L('Quién ve y quién edita en el scorecard. A quien no le pongas un rol aquí, sigue con el de la app. Siempre queda al menos un administrador del scorecard, y cada cambio se puede deshacer abajo.', 'Who sees and who edits in the scorecard. Anyone without a role here keeps the one from their app role. At least one scorecard admin always remains, and every change can be undone below.')}</p>
+        <ul className="mt-3 grid gap-1.5 text-xs text-slate-600 sm:grid-cols-2">
+          {data.roles.map(r => <li key={r}><b className="text-slate-800">{roleText(r, L)}</b>: {roleHelp(r, L)}</li>)}
+        </ul>
+      </div>
+      {msg && <p role="status" className={`text-sm ${msg.ok ? 'text-emerald-700' : 'text-rose-700'}`}>{msg.text}</p>}
+      <section className={card}>
+        <h2 className="text-sm font-semibold text-slate-900">{L('Personas', 'People')}</h2>
+        <datalist id="ac-countries">{data.countries.map(c => <option key={c.name} value={c.name} />)}</datalist>
+        <ul className="mt-2 divide-y divide-[#eef2f9]">
+          {data.people.map(p => <AccessRow key={`${p.id}:${p.explicit}:${p.role}:${p.edit}:${p.countries.join('|')}`} p={p} data={data} post={post} busy={busy} L={L} />)}
+        </ul>
+        {data.people.length === 0 && <p className="mt-2 text-sm text-slate-500">{L('No hay personas activas. Créalas en Usuarios.', 'There are no active people. Create them in Users.')}</p>}
+      </section>
+      <section className={card}>
+        <h2 className="text-sm font-semibold text-slate-900">{L('Cambios', 'Changes')}</h2>
+        {data.log.length === 0 ? <p className="mt-2 text-sm text-slate-500">{L('Todavía no hay cambios.', 'No changes yet.')}</p> : (
+          <ul className="mt-2 divide-y divide-[#eef2f9]">
+            {data.log.map(e => (
+              <li key={e.id} className="flex flex-wrap items-center gap-2 py-2 text-sm">
+                <span className="text-xs text-slate-500">{new Date(e.at).toLocaleString(locale, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
+                <span className="text-slate-800"><b>{e.by}</b> {e.undoOf ? L('deshizo un cambio de', 'undid a change for') : L('cambió a', 'changed')} <b>{e.personName}</b>: {entryText(e.before, appRoleOf(e.personName), L)} → {entryText(e.after, appRoleOf(e.personName), L)}</span>
+                {e.canUndo && <button type="button" className="ml-auto text-xs font-semibold text-[#0a3fbf] disabled:opacity-40" disabled={busy} onClick={() => post({ action: 'accessUndo', logId: e.id }, L('Cambio deshecho.', 'Change undone.'))}>{L('Deshacer', 'Undo')}</button>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </Shell>
+  );
+}
+
+function AccessRow({ p, data, post, busy, L }: { p: AcPerson; data: AcData; post: Post; busy: boolean; L: (es: string, en: string) => string }) {
+  const start = { role: p.explicit ? p.role : '' as ScRole | '', edit: p.edit, countries: p.countries };
+  const [e, setE] = useState(start);
+  const [add, setAdd] = useState('');
+  const dirty = e.role !== start.role || (e.role === 'all' && e.edit !== start.edit) || ((e.role === 'territory' || e.role === 'readonly') && e.countries.join('|') !== start.countries.join('|'));
+  const shown = e.role || appFallback(p.appRole);
+  const withCountries = shown === 'territory' || shown === 'readonly';
+  const chips = [...data.countries.filter(c => c.count > 0).map(c => c.name), ...e.countries.filter(c => !data.countries.some(x => x.count > 0 && x.name === c))];
+  const toggle = (c: string) => setE({ ...e, countries: e.countries.includes(c) ? e.countries.filter(x => x !== c) : [...e.countries, c] });
+  const save = () => post({ action: 'access', id: p.id, role: e.role || null, edit: e.edit, countries: e.countries }, `${p.name}: ${L('guardado', 'saved')}.`);
+  return (
+    <li className="space-y-2 py-3 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="min-w-[140px] font-semibold text-slate-900">{p.name}</span>{p.appRole && <Chip tone="slate">{L('App', 'App')}: {p.appRole}</Chip>}
+        <span className="text-xs text-slate-500">{L('Ve', 'Sees')} {p.sees} · {L('edita', 'edits')} {p.edits}</span>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <select className="rounded-lg border border-[#dbe4f3] bg-white px-2 py-1.5" value={e.role} disabled={busy} onChange={x => setE({ ...e, role: x.target.value as ScRole | '', edit: false })} aria-label={`${L('Rol del scorecard de', 'Scorecard role of')} ${p.name}`}>
+          <option value="">{L('Según su rol de la app', 'From app role')} ({roleText(appFallback(p.appRole), L)})</option>
+          {data.roles.map(r => <option key={r} value={r}>{roleText(r, L)}</option>)}
+        </select>
+        {e.role === 'all' && <label className="flex items-center gap-1.5 text-xs text-slate-700"><input type="checkbox" checked={e.edit} disabled={busy} onChange={x => setE({ ...e, edit: x.target.checked })} />{L('También edita', 'Can also edit')}</label>}
+        {dirty && <div className="flex gap-2"><button type="button" className={btn} disabled={busy} onClick={save}>{L('Guardar', 'Save')}</button><button type="button" className={ghost} disabled={busy} onClick={() => setE(start)}>{L('Descartar', 'Discard')}</button></div>}
+      </div>
+      <p className="text-xs text-slate-500">{roleHelp(shown, L)}</p>
+      {withCountries && (e.role ? (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-xs text-slate-500">{L('Países', 'Countries')}:</span>
+          {chips.map(c => { const on = e.countries.includes(c); const n = data.countries.find(x => x.name === c)?.count || 0; return <button key={c} type="button" aria-pressed={on} disabled={busy} onClick={() => toggle(c)} className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${on ? 'border-[#0a3fbf] bg-[#e8eef9] text-[#0a3fbf]' : 'border-[#dbe4f3] bg-white text-slate-600'}`}>{c}{n > 0 ? ` · ${n}` : ''}</button>; })}
+          <form className="flex gap-1.5" onSubmit={x => { x.preventDefault(); const c = add.trim(); if (c.length >= 2 && !e.countries.includes(c)) setE({ ...e, countries: [...e.countries, c] }); setAdd(''); }}>
+            <input className="w-40 rounded-lg border border-[#dbe4f3] px-2 py-1 text-xs" list="ac-countries" value={add} onChange={x => setAdd(x.target.value)} placeholder={L('Otro país', 'Another country')} aria-label={`${L('Agregar país a', 'Add a country for')} ${p.name}`} />
+            <button className="text-xs font-semibold text-[#0a3fbf] disabled:opacity-40" disabled={busy || add.trim().length < 2}>{L('+ Agregar', '+ Add')}</button>
+          </form>
+        </div>
+      ) : <p className="text-xs text-slate-500">{L('Para darle países, elige «Por territorio» o «Solo lectura».', 'To give countries, pick “By territory” or “Read only”.')}</p>)}
+    </li>
   );
 }
 

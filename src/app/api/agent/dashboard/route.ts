@@ -17,7 +17,7 @@ import { computeGrowth, recordGrowth } from '@/lib/brainGrowth';
 import { addDays, dayLoads, listEvents, mergedAgenda } from '@/lib/agenda';
 import { tr } from '@/lib/reqLang';
 import { alertsFor } from '@/lib/scorecardStore';
-import { MANAGER_ROLES } from '@/lib/localAccounts';
+import { whoFrom } from '@/lib/scorecardAccess';
 export const dynamic = 'force-dynamic';
 
 /** Todo lo que necesita el tablero inicial, del cerebro de quien entra. Solo lectura. */
@@ -91,7 +91,7 @@ async function _GET(req: NextRequest) {
   // El Cerebro en el tablero: qué pasó anoche, dónde hubo movimiento y qué espera a una persona. Solo lectura.
   const cerebro = (() => { try { const j = readJournal(ctx.vaultPath, { limit: 5000 }); const mv = (days: number) => movedNotes(j, nodes as any, ctx.vaultPath, addDays(dateStr, -(days - 1))); return { night: nightCard(latestNight(ctx.vaultPath)), moved: { '7': mv(7), '30': mv(30), '90': mv(90) }, attention: attention(listRequests(ctx.vaultPath)) }; } catch { return { night: null, moved: { '7': [], '30': [], '90': [] }, attention: { porAprobar: 0, preguntas: 0, masViejoDias: null } }; } })();
   // Scorecard: lo que espera en SUS distribuidores (mes pasado sin calificar o sin cerrar, por aceptar, caídas de letra). Solo lectura.
-  const scorecard = (() => { try { return me ? alertsFor({ id: me.id, name: me.name, role, canWrite: role !== 'Solo lectura', manager: MANAGER_ROLES.includes(role), top: TOP_ROLES.includes(role), teams: me.teams || [] }) : null; } catch { return null; } })();
+  const scorecard = (() => { try { const w = me ? whoFrom({ id: me.id, name: me.name, role, teams: me.teams || [] }) : null; return w && w.scRole !== 'none' ? alertsFor(w) : null; } catch { return null; } })();
   const viewingOther = ctx.brainId !== own;
   const viewingName = ctx.brainId === COMPANY_BRAIN_ID ? 'la compañía' : ctx.brainId === PRIMARY_BRAIN_ID ? 'HB' : getAccount(ctx.brainId)?.name || ctx.brainId;
   return NextResponse.json({
