@@ -103,7 +103,7 @@ export function cleanTeams(v: unknown): string[] {
 /** Todos los equipos que existen hoy (los de las cuentas activas). */
 export const listTeams = (): string[] => cleanTeams(load().filter(a => a.isActive).flatMap(a => a.teams || []));
 
-export function updateAccount(id: string, patch: { isActive?: boolean; role?: string; name?: string; newPassword?: string; mustChange?: boolean; teams?: unknown }, actor: { id: string; role: string }): PublicAccount {
+export function updateAccount(id: string, patch: { isActive?: boolean; role?: string; name?: string; email?: string; newPassword?: string; mustChange?: boolean; teams?: unknown }, actor: { id: string; role: string }): PublicAccount {
   const accounts = load();
   const acc = accounts.find(a => a.id === id);
   if (!acc) throw new AccountError(tr('Cuenta no encontrada.', 'Account not found.'), 404);
@@ -112,6 +112,13 @@ export function updateAccount(id: string, patch: { isActive?: boolean; role?: st
   const activeManagers = (list: LocalAccount[]) => list.filter(a => a.isActive && MANAGER_ROLES.includes(a.role)).length;
   if (patch.role !== undefined) { if (!(ROLES as readonly string[]).includes(patch.role)) throw new AccountError(tr('Rol no válido.', 'Invalid role.')); acc.role = patch.role as LocalRole; }
   if (patch.name !== undefined) { const n = patch.name.trim(); if (n.length < 2 || n.length > 120) throw new AccountError(tr('Nombre no válido.', 'Invalid name.')); acc.name = n; }
+  if (patch.email !== undefined) {
+    // El correo es con lo que la persona entra. Su cerebro, llaves y conexiones van por el id de la cuenta, no por el correo.
+    const e = String(patch.email).trim().toLowerCase();
+    if (!EMAIL.test(e) || e.length > 320) throw new AccountError(tr('Correo no válido.', 'Invalid email.'));
+    if (accounts.some(a => a.id !== acc.id && a.email === e)) throw new AccountError(tr('Ese correo ya tiene una cuenta.', 'That email already has an account.'), 409);
+    acc.email = e;
+  }
   if (patch.teams !== undefined) acc.teams = cleanTeams(patch.teams);
   if (patch.isActive !== undefined) { if (id === actor.id && !patch.isActive) throw new AccountError(tr('No puedes desactivar tu propia cuenta.', 'You cannot deactivate your own account.')); acc.isActive = patch.isActive; }
   if (patch.newPassword !== undefined) {

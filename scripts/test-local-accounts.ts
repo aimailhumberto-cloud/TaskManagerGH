@@ -40,6 +40,18 @@ eq('mustChange limpio', A.getAccount(mie.id)?.mustChange, false);
 A.updateAccount(ger.id, { isActive: false }, { id: 'local-1', role: 'Owner' });
 throws('último gestor', () => A.updateAccount('local-1', { role: 'Miembro' }, { id: 'local-1', role: 'Owner' }));
 eq('rol intacto tras error', A.getAccount('local-1')?.role, 'Owner');
+// Corregir nombre y correo (el correo es con lo que se entra; el id no cambia)
+const ed = A.updateAccount(mie.id, { name: '  Miembro Bien ', email: ' M@Nuevo.com ' }, { id: 'local-1', role: 'Owner' });
+eq('nombre corregido', ed.name, 'Miembro Bien'); eq('correo corregido', ed.email, 'm@nuevo.com'); eq('mismo id', ed.id, mie.id);
+eq('entra con correo nuevo', A.authenticateLocal('m@nuevo.com', 'Otra-clave-larga-1')?.id, mie.id);
+eq('no entra con correo viejo', A.authenticateLocal('m@test.com', 'Otra-clave-larga-1'), null);
+throws('correo de otra cuenta', () => A.updateAccount(mie.id, { name: 'Otro Nombre', email: 'HB@test.com' }, { id: 'local-1', role: 'Owner' }), 409);
+eq('nada cambia si falla', A.getAccount(mie.id)?.name, 'Miembro Bien');
+throws('correo malo al editar', () => A.updateAccount(mie.id, { email: 'sin-arroba' }, { id: 'local-1', role: 'Owner' }));
+throws('nombre corto al editar', () => A.updateAccount(mie.id, { name: 'X' }, { id: 'local-1', role: 'Owner' }));
+eq('su mismo correo vale', A.updateAccount(mie.id, { email: 'm@nuevo.com' }, { id: 'local-1', role: 'Owner' }).email, 'm@nuevo.com');
+throws('gerente no cambia correo de owner', () => A.updateAccount('local-1', { email: 'otro@test.com' }, { id: ger.id, role: 'Gerente' }), 403);
+eq('owner sigue con su correo', A.getAccount('local-1')?.email, 'hb@test.com');
 eq('token ok', A.setupTokenValid('abcdefghijklmnopq', 'abcdefghijklmnopq'), true);
 eq('token malo', A.setupTokenValid('abcdefghijklmnopX', 'abcdefghijklmnopq'), false);
 eq('token corto', A.setupTokenValid('abc', 'abc'), false);

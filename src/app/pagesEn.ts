@@ -5,7 +5,7 @@ export const PAGES_EN: Record<string, string> = {
   "Pedir y consultar: lee todo y, para cambiar algo, se lo pide al Cerebro en palabras. El Cerebro es quien escribe; cada cambio queda en el diario con deshacer.": "Ask and consult: reads everything and, to change something, asks the Brain in words. The Brain is the one that writes; every change goes in the journal with undo.",
   "Pedir y consultar": "Ask and consult",
   "Usuarios y perfiles": "Users and profiles",
-  "Crea cuentas, cambia roles, desactiva accesos y restablece contraseñas. Las contraseñas nunca se guardan en claro. Para dejarle una tarea a alguien, usa ": "Create accounts, change roles, turn access off and reset passwords. Passwords are never stored in plain text. To leave someone a task, use ",
+  "Crea cuentas, corrige nombre o correo, cambia roles, desactiva accesos y restablece contraseñas. Las contraseñas nunca se guardan en claro. Para dejarle una tarea a alguien, usa ": "Create accounts, fix a name or email, change roles, turn access off and reset passwords. Passwords are never stored in plain text. To leave someone a task, use ",
   "Asignar tarea": "Assign task",
   ". Las llaves de tu agente están en ": ". Your agent keys are in ",
   "Mi agente": "My agent",
@@ -182,5 +182,10 @@ export const PAGES_EN: Record<string, string> = {
   "días": "days",
   "Peticiones": "Requests",
   "Peticiones del agente que piden algo al Cerebro. Las consultas no se cuentan: mira «Último uso».": "Agent requests that ask the Brain for something. Lookups are not counted: see “Last use”.",
-  "Intentos del agente de escribir directo, que el Cerebro frenó.": "Attempts by the agent to write directly, which the Brain stopped."
+  "Intentos del agente de escribir directo, que el Cerebro frenó.": "Attempts by the agent to write directly, which the Brain stopped.",
+  "Editar": "Edit",
+  "Cancelar": "Cancel",
+  "Es el correo con que la persona entra.": "This is the email the person signs in with.",
+  "Listo. Desde ahora entra con": "Done. From now on they sign in with",
+  "(su contraseña no cambia).": "(their password stays the same)."
 };

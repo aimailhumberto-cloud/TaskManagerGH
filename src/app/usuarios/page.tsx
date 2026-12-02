@@ -16,6 +16,8 @@ export default function UsuariosPage() {
   const [roles, setRoles] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  /** Error de una acción (guardar, cambiar rol…): se muestra sin esconder la tabla. «error» queda para «sin acceso». */
+  const [actionError, setActionError] = useState<string | null>(null);
   const [brains, setBrains] = useState<{ brains: { brainId: string; owner: string; exists: boolean }[]; viewing: string | null; mine: string } | null>(null);
   const loadBrains = useCallback(async () => { const r = await fetch('/api/admin/brain-view', { cache: 'no-store' }); setBrains(r.ok ? await r.json() : null); }, []);
   useEffect(() => { loadBrains(); }, [loadBrains]);
@@ -33,16 +35,28 @@ export default function UsuariosPage() {
   }, []);
   useEffect(() => { load(); }, [load]);
   async function call(url: string, method: string, body: unknown) {
-    setInfo(null);
+    setInfo(null); setActionError(null);
     const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) { setError(d.error || 'No se pudo completar.'); return false; }
-    setError(null); await load(); return true;
+    if (!r.ok) { setActionError(d.error || 'No se pudo completar.'); return false; }
+    await load(); return true;
   }
   async function create(e: React.FormEvent) {
     e.preventDefault();
     const pw = form.password;
     if (await call('/api/admin/users', 'POST', form)) { setInfo(`${T('Cuenta creada. Entrégale esta contraseña temporal (no se vuelve a mostrar):')} ${pw}`); setForm({ name: '', email: '', role: 'Miembro', password: genPassword() }); }
+  }
+  const [edit, setEdit] = useState<{ id: string; name: string; email: string } | null>(null);
+  async function saveEdit(a: Acc) {
+    if (!edit) return;
+    const body: { name?: string; email?: string } = {};
+    if (edit.name.trim() !== a.name) body.name = edit.name;
+    if (edit.email.trim().toLowerCase() !== a.email) body.email = edit.email;
+    if (!body.name && !body.email) { setEdit(null); return; }
+    if (await call(`/api/admin/users/${a.id}`, 'PATCH', body)) {
+      setEdit(null);
+      if (body.email) setInfo(`${T('Listo. Desde ahora entra con')} ${edit.email.trim().toLowerCase()} ${T('(su contraseña no cambia).')}`);
+    }
   }
   async function reset(a: Acc) {
     const pw = genPassword();
@@ -53,8 +67,8 @@ export default function UsuariosPage() {
     <div className="min-h-full bg-[#f2f6fd] text-[#0b1f4d]" style={{ fontFamily: 'Poppins, system-ui, sans-serif' }}>
       <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6">
         <PageHero title={T('Usuarios y perfiles')} subtitle={T('Personas, roles y accesos al Segundo Cerebro.')} />
-        <p className="text-sm text-slate-600">{T('Crea cuentas, cambia roles, desactiva accesos y restablece contraseñas. Las contraseñas nunca se guardan en claro. Para dejarle una tarea a alguien, usa ')}<a className="font-medium text-[#0a3fbf] underline underline-offset-2" href="/mis-tareas">{T('Asignar tarea')}</a>{T('. Las llaves de tu agente están en ')}<a className="font-medium text-[#0a3fbf] underline underline-offset-2" href="/mi-agente">{T('Mi agente')}</a>{T('. El cerebro compartido y lo que otros te comparten están en ')}<a className="font-medium text-[#0a3fbf] underline underline-offset-2" href="/compania">{T('Compañía')}</a>.</p>
-        {error && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{T(error)}</p>}
+        <p className="text-sm text-slate-600">{T('Crea cuentas, corrige nombre o correo, cambia roles, desactiva accesos y restablece contraseñas. Las contraseñas nunca se guardan en claro. Para dejarle una tarea a alguien, usa ')}<a className="font-medium text-[#0a3fbf] underline underline-offset-2" href="/mis-tareas">{T('Asignar tarea')}</a>{T('. Las llaves de tu agente están en ')}<a className="font-medium text-[#0a3fbf] underline underline-offset-2" href="/mi-agente">{T('Mi agente')}</a>{T('. El cerebro compartido y lo que otros te comparten están en ')}<a className="font-medium text-[#0a3fbf] underline underline-offset-2" href="/compania">{T('Compañía')}</a>.</p>
+        {(error || actionError) && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{T((error || actionError)!)}</p>}
         {info && <p className="break-all rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">{info}</p>}
         {!error && brains && (
           <div className="rounded-2xl border border-[#dbe4f3] bg-white p-5 shadow-[0_12px_28px_-18px_rgba(11,31,77,0.22)] space-y-2">
@@ -85,12 +99,15 @@ export default function UsuariosPage() {
             <table className="w-full text-sm"><thead className="bg-[#eef3fb] text-left text-xs uppercase tracking-wide text-slate-600"><tr><th className="p-3">{T('Nombre')}</th><th className="p-3">{T('Correo')}</th><th className="p-3">{T('Rol')}</th><th className="p-3">{T('Equipos')}</th><th className="p-3">{T('Estado')}</th><th className="p-3">{T('Último acceso')}</th><th className="p-3"></th></tr></thead>
               <tbody>{accounts.map(a => (
                 <tr key={a.id} className="border-t border-[#eef3fb]">
-                  <td className="p-3 font-medium">{a.name}</td><td className="p-3">{a.email}</td>
+                  {edit?.id === a.id ? (<>
+                    <td className="p-3"><input autoFocus className="w-full min-w-[7rem] rounded-lg border border-[#dbe4f3] bg-[#f2f6fd] px-2 py-1" value={edit.name} onChange={e => setEdit({ ...edit, name: e.target.value })} onKeyDown={e => { if (e.key === 'Enter') saveEdit(a); if (e.key === 'Escape') { setEdit(null); setActionError(null); } }} aria-label={T('Nombre')} /></td>
+                    <td className="p-3"><input type="email" className="w-full min-w-[11rem] rounded-lg border border-[#dbe4f3] bg-[#f2f6fd] px-2 py-1" value={edit.email} onChange={e => setEdit({ ...edit, email: e.target.value })} onKeyDown={e => { if (e.key === 'Enter') saveEdit(a); if (e.key === 'Escape') { setEdit(null); setActionError(null); } }} aria-label={T('Correo')} title={T('Es el correo con que la persona entra.')} /></td>
+                  </>) : (<><td className="p-3 font-medium">{a.name}</td><td className="p-3">{a.email}</td></>)}
                   <td className="p-3"><select className="rounded-lg border border-[#dbe4f3] bg-[#f2f6fd] px-2 py-1" value={a.role} onChange={e => call(`/api/admin/users/${a.id}`, 'PATCH', { role: e.target.value })}>{roles.map(r => <option key={r}>{r}</option>)}</select></td>
                   <td className="p-3"><input key={(a.teams || []).join(',')} className="w-40 rounded-lg border border-[#dbe4f3] bg-[#f2f6fd] px-2 py-1 text-xs" defaultValue={(a.teams || []).join(', ')} placeholder={T('Comercial, Operaciones')} aria-label={T('Equipos de') + ' ' + a.name} title={T('Separados por coma. Sirven para compartir fichas con un equipo.')} onBlur={e => { const v = e.target.value.trim(); if (v !== (a.teams || []).join(', ')) call(`/api/admin/users/${a.id}`, 'PATCH', { teams: v }); }} /></td>
                   <td className="p-3"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${a.isActive ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{a.isActive ? T('Activa') : T('Desactivada')}</span>{a.mustChange ? T(' · debe cambiar clave') : ''}</td>
                   <td className="p-3">{a.lastLoginAt ? new Date(a.lastLoginAt).toLocaleString(locale) : T('Nunca')}</td>
-                  <td className="space-x-3 whitespace-nowrap p-3 text-xs"><button className="font-medium text-[#0a3fbf] underline underline-offset-2" onClick={() => reset(a)}>{T('Restablecer clave')}</button><button className="font-medium text-[#0a3fbf] underline underline-offset-2" onClick={() => call(`/api/admin/users/${a.id}`, 'PATCH', { isActive: !a.isActive })}>{a.isActive ? T('Desactivar') : T('Activar')}</button></td>
+                  <td className="p-3 text-xs"><div className="flex flex-col items-start gap-1.5 whitespace-nowrap">{edit?.id === a.id ? (<><button className="rounded-lg bg-[#0a3fbf] px-3 py-1 font-semibold text-white hover:bg-[#08318f]" onClick={() => saveEdit(a)}>{T('Guardar')}</button><button className="font-medium text-slate-600 underline underline-offset-2" onClick={() => { setEdit(null); setActionError(null); }}>{T('Cancelar')}</button></>) : (<><button className="font-medium text-[#0a3fbf] underline underline-offset-2" onClick={() => { setInfo(null); setActionError(null); setEdit({ id: a.id, name: a.name, email: a.email }); }}>{T('Editar')}</button><button className="font-medium text-[#0a3fbf] underline underline-offset-2" onClick={() => reset(a)}>{T('Restablecer clave')}</button><button className="font-medium text-[#0a3fbf] underline underline-offset-2" onClick={() => call(`/api/admin/users/${a.id}`, 'PATCH', { isActive: !a.isActive })}>{a.isActive ? T('Desactivar') : T('Activar')}</button></>)}</div></td>
                 </tr>))}
                 {accounts.length === 0 && <tr><td className="p-4 text-slate-500" colSpan={7}>{T('Aún no hay cuentas propias.')}</td></tr>}
               </tbody></table>
