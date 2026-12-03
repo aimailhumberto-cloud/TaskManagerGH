@@ -594,7 +594,7 @@ export async function pedir(input: { text: string; deep?: boolean; dryRun?: bool
   const common = { ...stats(), ops, plan, recognized, obs, confidence, decision, ...(eventoResumen ? { evento: eventoResumen } : {}), ...(d.accion !== 'guardar' && d.categoria ? { esperaCat: d.categoria } : {}), ...(d.categoriaCada.length ? { waitCats: d.categoriaCada } : {}), ...(summary ? { summary } : {}), ...(phrase ? { confirm: { phrase } } : {}) };
   // Ensayo: dice lo que pasaría DE VERDAD. Antes cortaba antes de «guardar primero» y un pedido que sí se guardaba solo salía como «esperaría».
   if (input.dryRun) return done({ ...common, status: 'pendiente', why: d.accion === 'guardar' ? tr('Ensayo: se aplicaría solo.', 'Dry run: it would apply on its own.')
-    : d.accion === 'guardar_parcial' ? tr(`Ensayo: se guardarían ${d.guardar.length} y esperarían ${d.esperar.length}: ${d.porque}`, `Dry run: ${d.guardar.length} would be saved and ${d.esperar.length} would wait: ${d.porque}`) : (d.porque || '') });
+    : d.accion === 'guardar_parcial' ? tr(`Ensayo: se guardarían ${d.guardar.length} y esperarían ${d.esperar.length}: ${d.porque}`, `Dry run: ${d.guardar.length} would be saved and ${d.esperar.length} would wait: ${d.porque}`) : tr(`Ensayo: esperaría aprobación. ${d.porque || ''}`, `Dry run: it would wait for approval. ${d.porque || ''}`).trim() });
   // Guardar primero: lo cierto se guarda ya y solo lo demás espera.
   if (d.accion === 'guardar_parcial') return oneAtATime(async () => {
     const stale = validatePlan(d.guardar);

@@ -137,6 +137,21 @@ async function main() {
     globalThis.fetch = prevFetch2;
     t('G1 un JSON dado como texto se rescata: el pedido sale con su plan, no como pregunta', g1.j?.status !== 'pregunta' && (g1.j?.status === 'aplicado' || g1.j?.status === 'pendiente'), `${g1.j?.status} ${(g1.j?.message || '').slice(0, 160)}`);
     t('G2 y el plan es la anotación en Jenna (no un JSON crudo en la pantalla de la persona)', (g1.j?.plan || []).some((x: string) => /person-jenna-hector/.test(x)) && !/\{"ficha"/.test(g1.j?.message || ''), JSON.stringify(g1.j?.plan));
+    // ================= H. Sin ensayos para la gente: la llave de una persona siempre trabaja de verdad =================
+    const A = await import('../src/lib/localAccounts'); const K = await import('../src/lib/agentKeys'); const E = await import('../src/lib/cerebro/engine');
+    const yo = A.createAccount({ email: 'dueno@ejemplo.test', name: 'Dueño Prueba', role: 'Owner', password: 'Clave-larga-de-prueba-1', createdBy: 'setup' });
+    const mia = K.createKey(yo.id, 'Agente de prueba', 'cerebro').key;
+    plan.current = [{ name: 'registrar_novedad', arguments: { ficha: 'person-jenna-hector', resumen: 'Pidió muestras de Altitude para diciembre', fuente: 'llamada' } }];
+    const h1 = await call(cerebro, 'POST', '/api/agent/cerebro', { action: 'pedir', text: 'Anota que Jenna Hector pidió muestras de Altitude para diciembre.', dryRun: true }, mia);
+    t('H1 una llave de persona que pide ensayo: se trabaja de verdad y se le avisa', h1.j?.ensayo === undefined && (h1.j?.status === 'aplicado' || h1.j?.status === 'pendiente') && /no ensayan/.test(JSON.stringify(h1.j?.entrada?.arreglos || [])), JSON.stringify(h1.j).slice(0, 300));
+    t('H2 y quedó guardado: en la ficha o en «Por aprobar»', h1.j?.status === 'aplicado' ? /muestras de Altitude/.test(fs.readFileSync(path.join(vault, '01-Internal-Clients', 'Person - Jenna Hector.md'), 'utf8')) : E.listRequests(vault).some(r => r.id === h1.j?.id && r.status === 'pendiente'), `${h1.j?.status}`);
+    plan.current = [{ name: 'registrar_novedad', arguments: { ficha: 'person-jenna-hector', resumen: 'Confirmó el pedido de muestras', fuente: 'llamada' } }];
+    const h3 = await call(cerebro, 'POST', '/api/agent/cerebro', { action: 'pedir', text: 'Anota que Jenna Hector confirmó el pedido de muestras.', preview: true });
+    t('H3 «preview» ya no vuelve un pedido en ensayo', h3.j?.ensayo === undefined && (h3.j?.status === 'aplicado' || h3.j?.status === 'pendiente') && E.listRequests(vault).some(r => r.id === h3.j?.id), JSON.stringify(h3.j).slice(0, 200));
+    plan.current = [{ name: 'registrar_novedad', arguments: { ficha: 'person-jenna-hector', resumen: 'Movió la visita a febrero', fuente: 'llamada' } }];
+    const h4 = await call(cerebro, 'POST', '/api/agent/cerebro', { action: 'pedir', text: 'Anota que Jenna Hector movió la visita a febrero.', dryRun: true });
+    t('H4 la llave de servicio (pruebas internas) sí ensaya, y la respuesta dice que no se guardó nada ni hay nada que aprobar', h4.j?.ensayo === true && /no se guardó nada/.test(String(h4.j?.next || '')) && !/Pedir → Por aprobar/.test(String(h4.j?.next || '')) && !E.listRequests(vault).some(r => r.id === h4.j?.id), JSON.stringify(h4.j).slice(0, 300));
+    t('H5 la guía ya no les ofrece ensayos a los agentes', (() => { const G = require('../src/lib/cerebro/guide'); const g = String(G.agentGuide({ canApprove: false, pendientes: 0 })); return !/dryRun/.test(g) && /No hay ensayos/.test(g); })());
   } finally { globalThis.fetch = real; }
 
   try { process.chdir(os.tmpdir()); fs.rmSync(root, { recursive: true, force: true }); } catch {}

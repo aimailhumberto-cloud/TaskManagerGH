@@ -58,7 +58,10 @@ const httpOf = (st: string) => (st === 'fallo' ? 502 : st === 'no_entendido' ? 4
 /** Todo lo que acompaña a una respuesta sobre un caso: su acta, qué hacer ahora, los casos abiertos de quien pide y lo cerrado desde su última visita. */
 function caseExtras(vault: string, r?: CerebroRequest, dry = false) {
   const may = canDecide().ok; const caso = r ? caseOf(r, { canApprove: may }) : undefined;
-  if (dry) return caso ? { caso, next: caso.ahora } : {};
+  if (dry) { // Ensayo (solo pruebas internas): no se guardó nada; que nadie lo confunda con algo por aprobar.
+    const ahora = tr('Ensayo: no se guardó nada y no hay nada que aprobar. Para que quede, mándalo sin dryRun.', 'Dry run: nothing was saved and there is nothing to approve. To keep it, send it without dryRun.');
+    return { ensayo: true, ...(caso ? { caso: { ...caso, ahora }, next: ahora } : { next: ahora }) };
+  }
   // El expediente al día: el MD del caso (o, si nadie mandó uno, el que arma el Cerebro con el pedido) más lo que el Cerebro hizo.
   const expedienteMd = r && caso ? `${readExpediente(vault, r.id) || autoExpediente(r)}\n\n## ${tr('El Cerebro', 'The Brain')}\n${caso.texto}\n` : undefined;
   const news = caseNews(vault).filter(x => x.id !== r?.id); const open = openCases(vault).filter(x => x.id !== r?.id);
@@ -118,6 +121,12 @@ async function _POST(req: NextRequest) {
 async function postInner(ctx: NonNullable<ReturnType<typeof currentBrain>>, b: any, action: string) {
   const arreglos: string[] = Array.isArray(b?._arreglos) ? b._arreglos.map(String) : [];
   const recibi: string[] = Array.isArray(b?._recibi) ? b._recibi.map(String) : Object.keys(b || {}).filter(k => !k.startsWith('_'));
+  // Sin ensayos para la gente: la llave de una persona siempre trabaja de verdad (lo que necesita aprobación queda «Por aprobar»).
+  // El ensayo queda solo para las pruebas internas con la llave de servicio (p. ej. scripts/banco-remoto.ts).
+  if (b?.dryRun && String(ctx.actor || '').startsWith('agente:')) {
+    b = { ...b }; delete b.dryRun; delete b.motor;
+    arreglos.push(tr('Pediste un ensayo, pero las llaves de las personas no ensayan: lo trabajé de verdad. Lo que necesita aprobación quedó «Por aprobar» y todo se puede deshacer.', 'You asked for a dry run, but people’s keys do not rehearse: I worked it for real. What needs approval is waiting in “To approve” and everything can be undone.'));
+  }
   if (action === 'consultar' && isAgent() && consultIsRequest(b, (quickIntent(String(b.q || b.text || '')) || ''))) {
     b = { ...b, text: String(b.text || b.q || '') }; action = 'pedir';
     arreglos.push(tr('Tu «consultar» traía un pedido para guardar; lo traté como «pedir».', 'Your “consultar” carried a request to save; I treated it as “pedir”.'));

@@ -19,7 +19,8 @@ const FIELD_ALIAS: Record<string, string[]> = {
   q: ['question', 'pregunta', 'query', 'consulta'],
   md: ['expediente', 'markdown', 'case_file', 'casefile', 'dossier', 'archivo_md', 'file_md'],
   id: ['caso', 'case', 'caseId', 'case_id', 'caseid'],
-  dryRun: ['dry_run', 'dryrun', 'ensayo', 'preview'],
+  // Solo el nombre técnico: palabras como «preview» o «ensayo» ya no vuelven un pedido en prueba (el agente quería trabajar).
+  dryRun: ['dry_run', 'dryrun'],
 };
 const WRAPPERS = ['input', 'args', 'arguments', 'params', 'parameters', 'data', 'payload', 'body', 'request'];
 const norm = (s: string) => s.trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[\s-]+/g, '_');

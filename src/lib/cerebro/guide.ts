@@ -85,7 +85,7 @@ Una sola puerta: POST /api/agent/cerebro. Acciones que puedes usar: ${acciones}.
 - Usar solo el nombre de pila. Dar por sabido algo que no está guardado. Añadir cautelas a la orden («evita duplicados»): el Cerebro ya lo hace.
 
 ## Consultar (no abre caso)
-GET /api/agent/cerebro?q=<pregunta>. Para ensayar un pedido sin guardar nada: añade dryRun:true. Con q=pendientes ves lo abierto y con q=anoche el resumen de la noche (sin gastar el modelo).
+GET /api/agent/cerebro?q=<pregunta>. No hay ensayos: cada pedido se trabaja de verdad; lo que necesita aprobación queda «Por aprobar» y todo se puede deshacer. Con q=pendientes ves lo abierto y con q=anoche el resumen de la noche (sin gastar el modelo).
 
 ## Si solo puedes usar dos acciones (ChatGPT y similares)
 Basta con pedir y consultar. El esquema para un GPT con Acciones está en GET /api/agent/cerebro?openapi=1 (con las instrucciones listas para pegar).
@@ -166,7 +166,7 @@ One door: POST /api/agent/cerebro. Actions you can use: ${acciones}.
 - Use first names only. Assume something is known when it is not saved. Add cautions to the order (“avoid duplicates”): the Brain already does that.
 
 ## Looking things up (opens no case)
-GET /api/agent/cerebro?q=<question>. To rehearse a request without saving anything: add dryRun:true. With q=pendientes you see what is open and with q=anoche the night summary (no model used).
+GET /api/agent/cerebro?q=<question>. There are no rehearsals: every request is worked for real; what needs approval waits in “To approve” and everything can be undone. With q=pendientes you see what is open and with q=anoche the night summary (no model used).
 
 ## If you can only use two actions (ChatGPT and similar)
 Ask and look up are enough. The schema for a GPT with Actions is at GET /api/agent/cerebro?openapi=1 (with ready-to-paste instructions).
