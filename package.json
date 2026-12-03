@@ -56,6 +56,7 @@
     "test:noche": "tsx scripts/test-noche.ts",
     "test:nombre": "tsx scripts/test-nombre.ts",
     "test:blindaje": "tsx scripts/test-blindaje.ts",
+    "test:ajustes-base": "tsx scripts/test-ajustes-base.ts",
     "test:ruido": "tsx scripts/test-ruido.ts",
     "test:idioma": "tsx scripts/test-idioma.ts",
     "test:conexion": "tsx scripts/test-conexion.ts",

@@ -18,8 +18,18 @@ export default function UsuariosPage() {
   const [info, setInfo] = useState<string | null>(null);
   /** Error de una acción (guardar, cambiar rol…): se muestra sin esconder la tabla. «error» queda para «sin acceso». */
   const [actionError, setActionError] = useState<string | null>(null);
-  const [brains, setBrains] = useState<{ brains: { brainId: string; owner: string; exists: boolean }[]; viewing: string | null; mine: string } | null>(null);
+  type Base = { savedAt: string; savedBy: string; auto: Record<string, boolean> | null; agentCanApprove: boolean; bigCreate: number | null; bigTouch: number | null };
+  const [brains, setBrains] = useState<{ brains: { brainId: string; owner: string; exists: boolean; ajustes?: 'propios' | 'base' | 'fabrica' }[]; viewing: string | null; mine: string; base?: Base | null } | null>(null);
   const loadBrains = useCallback(async () => { const r = await fetch('/api/admin/brain-view', { cache: 'no-store' }); setBrains(r.ok ? await r.json() : null); }, []);
+  /** Ajustes base: guardar los míos como base, quitarla o poner un cerebro a seguirla. */
+  async function baseAction(body: Record<string, unknown>, done: string) {
+    setInfo(null); setActionError(null);
+    const r = await fetch('/api/admin/brain-view', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { setActionError(d.error || 'No se pudo completar.'); return; }
+    setInfo(done); await loadBrains();
+  }
+  const AUTO_LABEL: Record<string, string> = { agenda: 'agenda', novedades: 'novedades', contactos: 'contactos', cifras: 'cifras' };
   useEffect(() => { loadBrains(); }, [loadBrains]);
   async function viewBrain(brainId: string | null) { await fetch('/api/admin/brain-view', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ brainId }) }); if (brainId) window.location.href = '/cerebro'; else loadBrains(); }
   const [dias, setDias] = useState<7 | 30>(7);
@@ -77,11 +87,27 @@ export default function UsuariosPage() {
             {brains.viewing && brains.viewing !== brains.mine && (
               <p className="rounded-xl bg-amber-50 p-2 text-xs text-amber-900">{T('Estás viendo el cerebro')} «{brains.viewing}». <button className="font-medium text-[#0a3fbf] underline underline-offset-2" onClick={() => viewBrain(null)}>{T('Volver al mío')}</button></p>
             )}
+            <div className="rounded-xl bg-[#f2f6fd] p-3 text-xs text-slate-700 space-y-1.5">
+              <p className="font-semibold text-[#0b1f4d]">{T('Ajustes base del Cerebro')}</p>
+              <p>{T('Los cerebros nuevos, y los que nunca cambiaron sus ajustes, usan estos: qué se guarda solo, qué espera aprobación y si el agente de la persona puede aprobar. El idioma es de cada persona.')}</p>
+              {brains.base ? (
+                <p>{T('Guardados el')} {new Date(brains.base.savedAt).toLocaleString(locale)} {T('por')} {brains.base.savedBy}. {T('Se guarda solo:')} {Object.entries(brains.base.auto || {}).filter(([, v]) => v).map(([k]) => T(AUTO_LABEL[k] || k)).join(', ') || T('nada')}. {T('El agente puede aprobar:')} {brains.base.agentCanApprove ? T('sí') : T('no')}.{brains.base.bigCreate ? ` ${T('Crear más de')} ${brains.base.bigCreate} ${T('fichas de una vez espera aprobación.')}` : ''}</p>
+              ) : <p>{T('Sin base: usan los de fábrica.')}</p>}
+              <div className="flex flex-wrap gap-3 pt-0.5">
+                <button className="font-medium text-[#0a3fbf] underline underline-offset-2" onClick={() => baseAction({ action: 'base_save' }, T('Listo: tus ajustes del Cerebro son ahora la base.'))}>{brains.base ? T('Actualizar con mis ajustes del Cerebro') : T('Usar mis ajustes del Cerebro como base')}</button>
+                {brains.base && <button className="font-medium text-slate-600 underline underline-offset-2" onClick={() => baseAction({ action: 'base_clear' }, T('Listo: ya no hay base; los cerebros que la seguían usan los de fábrica.'))}>{T('Quitar la base')}</button>}
+              </div>
+            </div>
             <ul className="divide-y divide-[#eef3fb] text-sm">
               {brains.brains.map(b => (
-                <li key={b.brainId} className="flex items-center justify-between gap-3 py-2">
-                  <span>{b.owner}{b.brainId === brains.mine ? T(' · el tuyo') : ''}{!b.exists ? T(' · se crea en su primer ingreso') : ''}</span>
-                  {b.brainId !== brains.mine && b.exists && <button className="font-medium text-[#0a3fbf] underline underline-offset-2 shrink-0 text-xs" onClick={() => viewBrain(b.brainId)}>{T('Abrir su cerebro')}</button>}
+                <li key={b.brainId} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2">
+                  <span>{b.owner}{b.brainId === brains.mine ? T(' · el tuyo') : ''}{!b.exists ? T(' · se crea en su primer ingreso') : ''}
+                    {b.exists && b.ajustes && <span className={`ml-2 rounded-full px-2 py-0.5 text-[11px] font-medium ${b.ajustes === 'propios' ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-700'}`}>{b.ajustes === 'propios' ? T('ajustes propios') : b.ajustes === 'base' ? T('usa la base') : T('de fábrica')}</span>}
+                  </span>
+                  <span className="flex shrink-0 gap-3 text-xs">
+                    {brains.base && b.exists && b.ajustes === 'propios' && b.brainId !== brains.mine && <button className="font-medium text-[#0a3fbf] underline underline-offset-2" title={T('Sus ajustes pasan a ser los de la base. Su idioma no cambia.')} onClick={() => baseAction({ action: 'base_apply', brainId: b.brainId }, `${T('Listo:')} ${b.owner} ${T('ahora usa los ajustes base.')}`)}>{T('Usar la base')}</button>}
+                    {b.brainId !== brains.mine && b.exists && <button className="font-medium text-[#0a3fbf] underline underline-offset-2" onClick={() => viewBrain(b.brainId)}>{T('Abrir su cerebro')}</button>}
+                  </span>
                 </li>))}
             </ul>
           </div>

@@ -5,7 +5,7 @@ import { pedir, pedirVarios, responder, consultar, decidir, listRequests, usageS
 import { caseOf, caseLine } from '@/lib/cerebro/cases';
 import { agentGuide } from '@/lib/cerebro/guide';
 import { readExpediente, templateList, templateMd, autoExpediente } from '@/lib/cerebro/expediente';
-import { loadSettings, saveSettings } from '@/lib/cerebro/settings';
+import { loadSettings, saveSettings, settingsSource } from '@/lib/cerebro/settings';
 import { llmConfigured, listModels, balance, chat, LlmError } from '@/lib/cerebro/ollama';
 import { MENU } from '@/lib/cerebro/ops';
 import { listReview, closeReview } from '@/lib/cerebro/review';
@@ -49,8 +49,9 @@ function langsFor(vaultPath: string, input: { forced?: unknown; ui?: unknown; te
   const s = loadSettings(vaultPath); const ui = asLang(input.ui);
   const hint = input.fallback ?? ui ?? s.workLang; // un texto dudoso sigue el idioma del pedido que ya existe; si no, el de la pantalla
   const reply = asLang(input.forced) ?? (input.text ? detectLang(input.text, hint) : hint);
-  // Primer pedido con texto de una persona (no de un agente) y sin idioma elegido: el cerebro toma el idioma en que escribió. Ver la pantalla no lo fija.
-  if (!s.workLangSet && input.persist && !isAgent() && (input.text || '').trim().length >= 12) { try { saveSettings(vaultPath, { workLang: reply }); } catch {} return { reply, work: reply }; }
+  // Primer pedido con texto de una persona, o del agente de una persona (su llave), sin idioma elegido: el cerebro toma el idioma en que le escribieron.
+  // La llave de servicio no lo fija (es de pruebas y del cerebro principal). Ver la pantalla tampoco.
+  if (!s.workLangSet && input.persist && (!isAgent() || String(currentBrain()?.actor || '').startsWith('agente:')) && (input.text || '').trim().length >= 12) { try { saveSettings(vaultPath, { workLang: reply }); } catch {} return { reply, work: reply }; }
   return { reply, work: s.workLang };
 }
 
@@ -70,7 +71,7 @@ function caseExtras(vault: string, r?: CerebroRequest, dry = false) {
 }
 /** El mensaje que lee el agente empieza por el estado del caso; cerrado o abierto se dice siempre. */
 const sayCase = (r: CerebroRequest, dry = false) => dry ? r.message : `${caseOf(r, { canApprove: canDecide().ok }).texto}${r.status === 'pendiente' || r.status === 'aplicado' || r.status === 'pregunta' ? '' : r.message ? ` ${r.message}` : ''}`;
-const nextOf = (st: string) => (st === 'pendiente' ? tr('Una persona lo aprueba en la app (Pedir → Por aprobar).', 'A person approves it in the app (Pedir → To approve).') : st === 'pregunta' ? tr("Contesta con POST {action:'responder', id, text}: solo lo que falta; el Cerebro recuerda el pedido.", "Answer with POST {action:'responder', id, text}: only what is missing; the Brain remembers the request.") : undefined);
+const nextOf = (st: string) => (st === 'pendiente' ? tr('Una persona lo aprueba en la app (Pedir → Por aprobar).', 'A person approves it in the app (Ask → To approve).') : st === 'pregunta' ? tr("Contesta con POST {action:'responder', id, text}: solo lo que falta; el Cerebro recuerda el pedido.", "Answer with POST {action:'responder', id, text}: only what is missing; the Brain remembers the request.") : undefined);
 
 async function _GET(req: NextRequest) {
   const ctx = currentBrain(); if (!ctx) return bad('Sin cerebro.', 401);
@@ -101,7 +102,7 @@ async function getInner(ctx: NonNullable<ReturnType<typeof currentBrain>>, sp: U
   const all = listRequests(ctx.vaultPath);
   if (sp.get('id')) { const r = all.find(x => x.id === sp.get('id')); return r ? NextResponse.json({ ok: true, request: r, caso: caseOf(r, { canApprove: canDecide().ok }), expedienteMd: `${readExpediente(ctx.vaultPath, r.id) || autoExpediente(r)}\n\n## ${tr('El Cerebro', 'The Brain')}\n${caseOf(r, { canApprove: canDecide().ok }).texto}\n` }) : bad(tr('No existe ese pedido.', 'That request does not exist.'), 404); }
   return NextResponse.json({
-    ok: true, name: 'el Cerebro', lang: replyLang(), ...(isAgent() ? {} : (() => { const chatThread = loadChat(ctx.vaultPath, chatWho()); return { chat: chatThread, chatRequests: chatRequests(ctx.vaultPath, chatThread) }; })()), ready: llmConfigured(), jev: !!configuredProvider(), settings: loadSettings(ctx.vaultPath), usage: usageSummary(ctx.vaultPath),
+    ok: true, name: 'el Cerebro', lang: replyLang(), ...(isAgent() ? {} : (() => { const chatThread = loadChat(ctx.vaultPath, chatWho()); return { chat: chatThread, chatRequests: chatRequests(ctx.vaultPath, chatThread) }; })()), ready: llmConfigured(), jev: !!configuredProvider(), settings: loadSettings(ctx.vaultPath), ajustesDe: settingsSource(ctx.vaultPath), usage: usageSummary(ctx.vaultPath),
     canApprove: canDecide().ok, pending: all.filter(r => r.status === 'pendiente'), review: listReview(ctx.vaultPath).filter(i => !i.closedAt).slice(0, 50), questions: all.filter(r => r.status === 'pregunta').slice(0, 30), followUp: followUp(ctx.vaultPath), recent: all.filter(r => r.status !== 'pendiente').slice(0, 20),
     menu: Object.entries(MENU).map(([name, d]) => ({ name, level: d.level, what: d.desc })),
     guia: '/api/agent/cerebro?guia=1',

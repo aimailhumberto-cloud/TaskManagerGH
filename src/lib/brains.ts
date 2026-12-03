@@ -11,6 +11,8 @@ import * as path from 'path';
 import { NextRequest, NextResponse } from 'next/server';
 import { runInBrain, type BrainCtx } from './brainContext';
 import { getPrimaryVaultPath } from './smjBrainService';
+import { setWorkLang } from './cerebro/settings';
+import { pickLang } from './langPick';
 import { decryptSession } from './session';
 import { getAccount, isLocalId, listAccounts, TOP_ROLES, type PublicAccount } from './localAccounts';
 import { serviceKeyMatches, loginRequiredFrom } from './loginGate';
@@ -42,16 +44,19 @@ export function vaultPathFor(brainId: string): string | null {
   return path.join(brainsRoot(), brainId, 'vault');
 }
 
-/** Crea la bóveda de un cerebro nuevo con la estructura mínima. No toca una que ya existe. */
-export function ensureBrain(brainId: string, ownerName: string): string | null {
+/** Crea la bóveda de un cerebro nuevo con la estructura mínima. No toca una que ya existe.
+ *  lang: el idioma de su dueño (el de su navegador al entrar por primera vez). La ficha del centro sale en ese idioma y el cerebro trabaja en él. */
+export function ensureBrain(brainId: string, ownerName: string, lang?: 'es' | 'en'): string | null {
   const vault = vaultPathFor(brainId);
   if (!vault || brainId === PRIMARY_BRAIN_ID) return vault;
   if (fs.existsSync(vault)) return vault;
   for (const d of ['00-System', '00-Working-Memory', '01-Internal-Clients', '02-External-Clients', '03-Portfolio-Supply', '04-Operations-Routines', '05-Consolidation-Sessions']) fs.mkdirSync(path.join(vault, d), { recursive: true });
-  const title = (brainId === COMPANY_BRAIN_ID ? 'Cerebro de la compañía' : `Cerebro de ${ownerName}`).replace(/["\n\r]/g, ' ').slice(0, 140);
+  const en = lang === 'en';
+  const title = (brainId === COMPANY_BRAIN_ID ? (en ? 'Company brain' : 'Cerebro de la compañía') : en ? `Brain of ${ownerName}` : `Cerebro de ${ownerName}`).replace(/["\n\r]/g, ' ').slice(0, 140);
   const now = new Date().toISOString();
   fs.writeFileSync(path.join(vault, '01-Internal-Clients', 'Core.md'),
-    `---\nid: core-${brainId}\ntitle: "${title}"\ntype: core\nmemory_tier: long_term\nstatus: active\nbrain_id: ${brainId}\nbrain_owner: ${brainId}\nvisibility: ${brainId === COMPANY_BRAIN_ID ? 'public' : 'private'}\ncreated_at: "${now}"\nlast_updated_at: "${now}"\n---\n# ${title}\n\n${brainId === COMPANY_BRAIN_ID ? 'Conocimiento compartido de la compañía. Todos pueden consultarlo; solo los administradores lo editan.' : 'Este es el centro de tu cerebro. Todo lo que captures o tu agente agregue se conecta desde aquí.'}\n`);
+    `---\nid: core-${brainId}\ntitle: "${title}"\ntype: core\nmemory_tier: long_term\nstatus: active\nbrain_id: ${brainId}\nbrain_owner: ${brainId}\nvisibility: ${brainId === COMPANY_BRAIN_ID ? 'public' : 'private'}\ncreated_at: "${now}"\nlast_updated_at: "${now}"\n---\n# ${title}\n\n${brainId === COMPANY_BRAIN_ID ? (en ? 'Shared company knowledge. Everyone can look it up; only administrators edit it.' : 'Conocimiento compartido de la compañía. Todos pueden consultarlo; solo los administradores lo editan.') : en ? 'This is the center of your brain. Everything you capture or your agent adds connects from here.' : 'Este es el centro de tu cerebro. Todo lo que captures o tu agente agregue se conecta desde aquí.'}\n`);
+  if (lang && brainId !== COMPANY_BRAIN_ID) { try { setWorkLang(vault, lang); } catch { /* el idioma se puede elegir luego en Ajustes */ } }
   return vault;
 }
 
@@ -97,7 +102,9 @@ export function resolveBrain(i: ResolveInput): Resolved {
         logBrainAccess({ actor: acc.id, role: acc.role, brainId, path: i.path, method: i.method });
       }
     }
-    const vaultPath = brainId === PRIMARY_BRAIN_ID ? getPrimaryVaultPath() : ensureBrain(brainId, (brainId === acc.id ? acc.name : getAccount(brainId)?.name) || brainId);
+    // Su primer ingreso crea su cerebro en el idioma de su navegador (o el que eligió en la app).
+    const lang = brainId === acc.id ? pickLang({ cookie: /(?:^|;s*)cerebro_lang=(en|es)/.exec(i.headers.get('cookie') || '')?.[1], accept: i.headers.get('accept-language') }) : undefined;
+    const vaultPath = brainId === PRIMARY_BRAIN_ID ? getPrimaryVaultPath() : ensureBrain(brainId, (brainId === acc.id ? acc.name : getAccount(brainId)?.name) || brainId, lang);
     if (!vaultPath) return { ok: false, status: 403, error: tr('Cerebro no disponible.', 'Brain not available.') };
     return { ok: true, role: acc.role, ctx: { brainId, vaultPath, primary: brainId === PRIMARY_BRAIN_ID, actor: acc.id, via, ownBrainId: own } };
   }

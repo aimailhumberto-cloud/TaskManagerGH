@@ -16,6 +16,9 @@ import { tideState, tideAt } from './tide';
 // el navegador lo recuerda. El 3D normal (azul, de marca) sigue siendo el de siempre.
 const PLUS_KEY = 'cerebro3d.plus';
 const readPlus = () => { try { return window.localStorage.getItem(PLUS_KEY) === '1'; } catch { return false; } };
+/** Modo presentación (para compartir pantalla en una videollamada): 30 cuadros, resolución normal y menos esferas. El navegador lo recuerda. */
+const PRESENT_KEY = 'cerebro3d.present';
+const readPresent = () => { try { return window.localStorage.getItem(PRESENT_KEY) === '1'; } catch { return false; } };
 
 interface Props {
   getNodes: () => NodeData[];
@@ -131,6 +134,8 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
   const [plus, setPlus] = useState<boolean>(readPlus);
   const [toast, setToast] = useState<string | null>(null);
   const togglePlusRef = useRef<() => void>(() => {});
+  const [presenting, setPresenting] = useState<boolean>(readPresent);
+  const togglePresentRef = useRef<() => void>(() => {});
   useEffect(() => { if (!toast) return; const t = window.setTimeout(() => setToast(null), 2600); return () => window.clearTimeout(t); }, [toast]);
   const nameOf = (n: NodeData) => (n.type === 'locked' ? L('Ficha privada', 'Private note') : String(n.title || n.id).replace(/^[A-Za-z ]+:\s*/, ''));
   useEffect(() => {
@@ -156,6 +161,11 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         const host = hostRef.current;
         const reduce = (() => { try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; } })();
         const W = () => host.clientWidth || 800, H = () => host.clientHeight || 600;
+        // ---- Cuánto aguanta este equipo: tope TOTAL de esferas (las tuyas y las de otros cerebros), según su memoria y procesador ----
+        const nav: any = navigator; const memGB = Number(nav.deviceMemory) || 8, cores = Number(nav.hardwareConcurrency) || 8;
+        const deviceBudget = W() < 768 ? 250 : memGB >= 8 && cores >= 8 ? 700 : memGB >= 8 ? 520 : memGB >= 4 ? 380 : 260;
+        let present = readPresent();
+        const budget = () => Math.min(deviceBudget, present ? 400 : Infinity);
 
         // ---- Escena ----
         const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
@@ -209,6 +219,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         const n3 = new Map<string, N3>();
         const meshes: any[] = [];
         const sphereGeo = new THREE.SphereGeometry(1, 40, 28);
+        const lowGeo = new THREE.SphereGeometry(1, 22, 16); // las de capas extra y otros cerebros: se ven más chicas, no necesitan tanto detalle
         const addNode = (n: NodeData, pos: any, rad: number, layer = 0, brain?: string, key = n.id): N3 => {
           const fam = familyOf(n.type);
           const canvas = faceCanvas(n, layer || brain ? FACE_SMALL : FACE);
@@ -217,7 +228,10 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           const face = new THREE.Sprite(faceMat);
           // La cara va encima de su vidrio (si no, el vidrio la vela de cerca); el reflejo ya va pintado en la cara.
           face.scale.setScalar(rad * 1.9); face.position.copy(pos); face.renderOrder = 2; scene.add(face);
-          const mat = new THREE.MeshPhysicalMaterial({ color: new THREE.Color(fam.ring), roughness: 0.08, metalness: 0.0, clearcoat: 1, clearcoatRoughness: 0.06, transparent: true, opacity: 0.16, emissive: new THREE.Color(fam.fill), emissiveIntensity: 0.1, depthWrite: false });
+          // Las del mapa llevan el vidrio con barniz; las de capas extra y otros cerebros, el mismo vidrio sin barniz (cuesta la mitad dibujarlo).
+          const light = !!layer || !!brain;
+          const glass = { color: new THREE.Color(fam.ring), roughness: 0.08, metalness: 0.0, transparent: true, opacity: 0.16, emissive: new THREE.Color(fam.fill), emissiveIntensity: 0.1, depthWrite: false };
+          const mat = light ? new THREE.MeshStandardMaterial(glass) : new THREE.MeshPhysicalMaterial({ ...glass, clearcoat: 1, clearcoatRoughness: 0.06 });
           // Borde de vidrio: la orilla de la esfera brilla y se ve más sólida que el centro (efecto Fresnel).
           mat.onBeforeCompile = (sh: any) => {
             sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>',
@@ -225,7 +239,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
               'outgoingLight += mix(diffuse, vec3(1.0), 0.2) * fr * 0.8;\n' +
               'diffuseColor.a = max(diffuseColor.a, fr * 0.65);\n#include <opaque_fragment>');
           };
-          const mesh = new THREE.Mesh(sphereGeo, mat); mesh.scale.setScalar(rad); mesh.position.copy(pos); mesh.userData.id = key; scene.add(mesh); meshes.push(mesh);
+          const mesh = new THREE.Mesh(light ? lowGeo : sphereGeo, mat); mesh.scale.setScalar(rad); mesh.position.copy(pos); mesh.userData.id = key; scene.add(mesh); meshes.push(mesh);
           const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color: new THREE.Color(fam.ring), transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false }));
           halo.scale.setScalar(rad * 3.2); halo.position.copy(pos); halo.renderOrder = -1; scene.add(halo);
           const v: N3 = { n, pos, rad, mesh, face, halo, canvas, tex, flash: 0, fS: 0, glow: 0, gT: 0, glowUntil: 0, tide: 0, ring: fam.ring, layer, born: layer || brain ? performance.now() : 0, brain };
@@ -574,10 +588,11 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         const deg = (id: string) => (fadj.get(id) || []).length;
         const ownCount = () => { let c = 0; for (const v of n3.values()) if (!v.brain) c++; return c; };
         const added: string[][] = [];
-        const reportLayers = () => setLayerInfo({ shown: added.length, total: layers.length, count: ownCount(), full: ownCount() >= MAX_TOTAL, loose: !!looseLayer && added.length === looseLayer });
+        const reportLayers = () => setLayerInfo({ shown: added.length, total: layers.length, count: ownCount(), full: ownCount() >= MAX_TOTAL || n3.size >= budget(), loose: !!looseLayer && added.length === looseLayer });
         const addLayer = () => {
           if (insideId || added.length >= layers.length) return;
-          const room = MAX_TOTAL - ownCount(); if (room <= 0) return;
+          if (tooSlow || qLevel >= 2) { setToast(L('El equipo va justo: no abro más capas', 'This computer is struggling: no more layers')); return; }
+          const room = Math.min(MAX_TOTAL - ownCount(), budget() - n3.size); if (room <= 0) { reportLayers(); return; }
           const k = added.length + 1, grow = 1 + 0.22 * k;
           const isLoose = k === looseLayer;
           const ids2 = layers[added.length].filter(id => !n3.has(id) && (isLoose || n3.has(parentOf.get(id) || ''))).sort((a, b) => deg(b) - deg(a)).slice(0, room);
@@ -604,7 +619,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
             if (a === b) continue; const d = a.pos.distanceTo(b.pos), min = a.rad + b.rad + 0.35;
             if (d < min && d > 1e-4) a.pos.add(a.pos.clone().sub(b.pos).setLength((min - d) * (b.layer === k ? 0.5 : 1)));
           }
-          for (const a of placed) placeAt(a);
+          for (const a of placed) { placeAt(a); a.halo.visible = haloOn(a); }
           for (const a of placed) for (const nb of fadj.get(a.n.id) || []) if (n3.has(nb)) addEdge(a.n.id, nb);
           added.push(placed.map(v => v.n.id));
           updateShape(); refit(1100);
@@ -631,6 +646,26 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         });
         composer.addPass(clean);
         const bloom = new UnrealBloomPass(new THREE.Vector2(W(), H()), 0.45, 0.4, 0.78); composer.addPass(bloom); composer.addPass(new OutputPass());
+
+        // ---- Calidad que se ajusta sola: si el equipo va lento, baja antes de trabarse; si va sobrado, sube de a poco ----
+        // 0 completa · 1 resolución normal y resplandor a media resolución · 2 sin polvo ni halos en lo extra · 3 sin resplandor.
+        // El modo presentación arranca en 1 y va a 30 cuadros por segundo.
+        let qLevel = 0, slowWins = 0, fastWins = 0, winStart = performance.now() + 3000, winFrames = 0, winSum = 0, tooSlow = false, lastFrame = 0;
+        const fullPR = Math.min(2, window.devicePixelRatio || 1);
+        const haloOn = (v: N3) => !(qLevel >= 2 && (!!v.layer || !!v.brain));
+        const applyQuality = () => {
+          const lvl = Math.max(qLevel, present ? 1 : 0), pr = lvl >= 1 ? 1 : fullPR;
+          if (renderer.getPixelRatio() !== pr) { renderer.setPixelRatio(pr); composer.setPixelRatio(pr); renderer.setSize(W(), H()); composer.setSize(W(), H()); }
+          bloom.setSize(lvl >= 1 ? Math.round(W() / 2) : W(), lvl >= 1 ? Math.round(H() / 2) : H());
+          bloom.enabled = lvl < 3; dust.visible = lvl < 2;
+          for (const v of n3.values()) if (v.layer || v.brain) v.halo.visible = haloOn(v) && v.mesh.visible;
+        };
+        applyQuality();
+        togglePresentRef.current = () => {
+          present = !present; try { window.localStorage.setItem(PRESENT_KEY, present ? '1' : '0'); } catch { /* dura hasta cerrar */ }
+          slowWins = fastWins = 0; applyQuality(); reportLayers(); setPresenting(present);
+          setToast(present ? L('Modo presentación: más liviano para compartir pantalla', 'Presentation mode: lighter for screen sharing') : L('Calidad completa', 'Full quality'));
+        };
 
         // ---- 3D Plus: el espacio profundo. Cruza suave entre los dos (fondo, luces, membrana, polvo y caras) ----
         const C = (h: number) => new THREE.Color(h);
@@ -815,7 +850,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         fitRef.current = () => refit();
         let lastSize = `${W()}x${H()}`;
         const onResize = () => {
-          renderer.setSize(W(), H()); labels.setSize(W(), H()); composer.setSize(W(), H()); bloom.setSize(W(), H()); camera.aspect = W() / H(); camera.updateProjectionMatrix();
+          renderer.setSize(W(), H()); labels.setSize(W(), H()); composer.setSize(W(), H()); applyQuality(); camera.aspect = W() / H(); camera.updateProjectionMatrix();
           try { composer.render(); } catch { /* si aún no está lista, el siguiente cuadro pinta */ }
           const s = `${W()}x${H()}`; if (s !== lastSize) { lastSize = s; refit(500); }
         };
@@ -892,7 +927,16 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         const loadOtherBrains = async () => {
           let data: any;
           try { const r = await fetch('/api/admin/brains-graph', { cache: 'no-store' }); if (!r.ok) return; data = await r.json(); } catch { return; }
-          const brains = (data?.brains || []).filter((b: any) => b?.nodes?.length);
+          const raw = (data?.brains || []).filter((b: any) => b?.nodes?.length);
+          // Los otros cerebros se llevan a lo más un 30 % del tope del equipo, repartido entre ellos: su centro y lo más conectado.
+          const share = Math.max(25, Math.floor((budget() * 0.3) / Math.max(1, raw.length)));
+          const brains = raw.map((b: any) => {
+            if (b.nodes.length <= share) return b;
+            const dg = new Map<string, number>(); for (const l of b.links || []) { dg.set(l.source, (dg.get(l.source) || 0) + 1); dg.set(l.target, (dg.get(l.target) || 0) + 1); }
+            const keep = b.nodes.slice().sort((x: any, y: any) => Number(y.type === 'core') - Number(x.type === 'core') || (dg.get(y.id) || 0) - (dg.get(x.id) || 0)).slice(0, share);
+            const kept = new Set(keep.map((n: any) => n.id));
+            return { ...b, nodes: keep, links: (b.links || []).filter((l: any) => kept.has(l.source) && kept.has(l.target)) };
+          });
           if (disposed || !brains.length) return;
           const mainCore = [...n3.values()].find(v => !v.brain && v.n.type === 'core');
           brains.forEach((b: any, i: number) => {
@@ -930,7 +974,18 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         // ---- Cuadro a cuadro ----
         let raf = 0, last = performance.now(), lastAmbient = 0, lastTrunk = 0;
         const tick = (now: number) => {
+          if (present && now - lastFrame < 1000 / 30 - 2) { raf = requestAnimationFrame(tick); return; } // presentación: 30 cuadros bastan (la llamada no manda más)
+          lastFrame = now;
           const rawDt = Math.max(0, now - last), dt = Math.min(64, rawDt); last = now;
+          // Cómo va el equipo: cada 2 s mira cuánto tarda cada cuadro (sin contar pausas largas, p. ej. con la pestaña escondida).
+          if (now > winStart && rawDt < 250) { winFrames++; winSum += rawDt; }
+          if (now - winStart > 2000) {
+            const avg = winSum / Math.max(1, winFrames), exp = present ? 1000 / 30 : 1000 / 60; winStart = now; winFrames = 0; winSum = 0;
+            tooSlow = avg > exp * 1.9;
+            if (tooSlow) { slowWins++; fastWins = 0; } else if (avg < exp * 1.2) { fastWins++; slowWins = 0; } else { slowWins = 0; fastWins = 0; }
+            if (slowWins >= 2 && qLevel < 3) { qLevel++; slowWins = 0; applyQuality(); }
+            else if (fastWins >= 5 && qLevel > 0) { qLevel--; fastWins = 0; applyQuality(); }
+          }
           stepThoughts(now); stepMoves(now);
           for (let i = pulses.length - 1; i >= 0; i--) {
             const p = pulses[i]; p.t += (p.sp * dt) / 900;
@@ -968,13 +1023,13 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           if (insideId || fly) {
             for (const v of n3.values()) {
               const vis = camera.position.distanceTo(v.pos) > v.rad * 1.15;
-              if (v.mesh.visible !== vis) { v.mesh.visible = v.face.visible = v.halo.visible = vis; if (v.label) v.label.visible = vis; }
+              if (v.mesh.visible !== vis) { v.mesh.visible = v.face.visible = vis; v.halo.visible = vis && haloOn(v); if (v.label) v.label.visible = vis; }
               if (!vis) anyHidden = true;
             }
             // Muy cerca, arrastrar gira la mirada; ya alejado, gira alrededor de la esfera.
             if (insideId) controls.rotateSpeed = camera.position.distanceTo(controls.target) < 1.2 ? -0.35 : 0.7;
           } else if (anyHidden) {
-            anyHidden = false; for (const v of n3.values()) { v.mesh.visible = v.face.visible = v.halo.visible = true; if (v.label) v.label.visible = true; }
+            anyHidden = false; for (const v of n3.values()) { v.mesh.visible = v.face.visible = true; v.halo.visible = haloOn(v); if (v.label) v.label.visible = true; }
           }
           // Nombres según la distancia: los cercanos grandes y claros, los lejanos chicos y tenues.
           for (const v of n3.values()) {
@@ -1023,10 +1078,13 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           }
           controls.update();
           if (space && plusMix > 0) { space.follow(camera.position); space.update(reduce ? 0 : now / 1000, reduce ? 0 : 1); space.setLights(lights); }
-          composer.render(); labels.render(scene, camera);
+          renderer.info.reset(); composer.render(); labels.render(scene, camera);
           raf = requestAnimationFrame(tick);
         };
         raf = requestAnimationFrame(tick);
+        renderer.info.autoReset = false; // se cuenta el cuadro entero (todas las pasadas), no solo la última
+        // Para medir en desarrollo: window.__c3d() dice cuánto se dibuja por cuadro.
+        if (process.env.NODE_ENV !== 'production') (window as any).__c3d = () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures, spheres: n3.size, edges: edges.length, quality: qLevel, pixelRatio: renderer.getPixelRatio(), budget: budget(), present });
         setState('listo');
         void loadOtherBrains();
         if (selectedId) window.setTimeout(() => fire(selectedId, 0, null, 1), 400);
@@ -1036,7 +1094,7 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
           renderer.domElement.removeEventListener('pointerdown', onDown); renderer.domElement.removeEventListener('pointerup', onUp);
           renderer.domElement.removeEventListener('wheel', onWheel); renderer.domElement.removeEventListener('touchstart', onTouchStart);
           renderer.domElement.removeEventListener('touchmove', onTouchMove); renderer.domElement.removeEventListener('touchend', onTouchEnd);
-          controls.dispose(); composer.dispose?.(); space?.dispose();
+          controls.dispose(); composer.dispose?.(); space?.dispose(); try { delete (window as any).__c3d; } catch { /* nada */ }
           scene.traverse((o: any) => { o.geometry?.dispose?.(); if (o.material) { (Array.isArray(o.material) ? o.material : [o.material]).forEach((m: any) => { m.map?.dispose?.(); m.dispose?.(); }); } });
           renderer.dispose(); host.innerHTML = '';
         };
@@ -1085,6 +1143,12 @@ export default function Cerebro3D({ getNodes, getLinks, getAll, onSelect, onClos
         <button type="button" onClick={() => fitRef.current()} title={L('Ver el cerebro entero (o doble toque en el fondo)', 'See the whole brain (or double-tap the background)')} className="absolute bottom-4 right-3 px-3 py-2 rounded-xl bg-gray-900/85 hover:bg-gray-800 border border-sky-700 text-sky-100 text-xs font-semibold shadow-2xl flex items-center gap-1.5">
           <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>
           {L('Encuadrar', 'Fit')}
+        </button>
+      )}
+      {!inside && state === 'listo' && (
+        <button type="button" onClick={() => togglePresentRef.current()} aria-pressed={presenting} title={L('Más liviano para compartir pantalla en una videollamada: 30 cuadros, resolución normal y menos esferas', 'Lighter for screen sharing on a video call: 30 frames, normal resolution and fewer spheres')} className={`absolute bottom-16 right-3 px-3 py-2 rounded-xl border text-xs font-semibold shadow-2xl flex items-center gap-1.5 ${presenting ? 'bg-sky-600 hover:bg-sky-500 text-white border-sky-400' : 'bg-gray-900/85 hover:bg-gray-800 border-sky-700 text-sky-100'}`}>
+          <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></svg>
+          {presenting ? L('Presentación: sí', 'Presenting: on') : L('Modo presentación', 'Presentation mode')}
         </button>
       )}
       {!inside && state === 'listo' && layerInfo && layerInfo.total > 0 && (

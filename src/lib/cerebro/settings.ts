@@ -45,10 +45,64 @@ export function defaults(): CerebroSettings {
   const m = process.env.OLLAMA_MODEL?.trim() || 'gemma4';
   return { models: { rapido: m, grande: process.env.OLLAMA_MODEL_LARGE?.trim() || m }, auto: { agenda: true, novedades: true, contactos: false, cifras: false }, mode: 'mixto', bigTouch: 10, bigCreate: 5, agentCanApprove: false, threshold: 0.6, jevRequired: false, jevMinConfidence: 0, politica: {}, workLang: 'es', workLangSet: false, visibilidadPorDefecto: null, motorEventos: false };
 }
+// ---------------- Ajustes base (los pone un Owner o Admin en Usuarios) ----------------
+// Los cerebros nuevos, y los que nunca cambiaron sus ajustes, usan la base. Si la persona cambia algo, pasan a ser suyos.
+// El idioma no va en la base: es de cada persona.
+const BASE_KEYS = ['models', 'auto', 'bigTouch', 'bigCreate', 'agentCanApprove', 'threshold', 'thresholdSet', 'jevRequired', 'jevMinConfidence', 'politica', 'visibilidadPorDefecto', 'motorEventos'] as const;
+export interface BaseSettings { settings: Record<string, unknown>; savedAt: string; savedBy: string }
+export function baseFile(): string {
+  if (process.env.BRAIN_BASE_SETTINGS_FILE) return process.env.BRAIN_BASE_SETTINGS_FILE;
+  const { getPrimaryVaultPath } = require('../smjBrainService');
+  return path.join(path.dirname(path.resolve(getPrimaryVaultPath())), 'accounts', 'brain-base-settings.json');
+}
+const readJson = (f: string): Record<string, any> | null => { try { const j = JSON.parse(fs.readFileSync(f, 'utf8')); return j && typeof j === 'object' && !Array.isArray(j) ? j : null; } catch { return null; } };
+export function loadBase(): BaseSettings | null { const j = readJson(baseFile()); return j && j.settings && typeof j.settings === 'object' ? (j as BaseSettings) : null; }
+const pickBase = (s: Record<string, any>) => Object.fromEntries(BASE_KEYS.filter(k => s[k] !== undefined).map(k => [k, s[k]]));
+/** Guarda como base los ajustes de un cerebro (sin su idioma). */
+export function saveBase(fromVault: string, by: string): BaseSettings {
+  const s = loadSettings(fromVault) as unknown as Record<string, any>; const raw = readJson(file(fromVault)) || {};
+  const b: BaseSettings = { settings: { ...pickBase(s), ...(raw.thresholdSet ? { thresholdSet: true } : {}) }, savedAt: new Date().toISOString(), savedBy: by };
+  delete (b.settings as any).mode;
+  fs.mkdirSync(path.dirname(baseFile()), { recursive: true }); fs.writeFileSync(baseFile(), JSON.stringify(b, null, 2));
+  return b;
+}
+export function clearBase(): void { try { fs.unlinkSync(baseFile()); } catch { /* no había */ } }
+/** ¿Lo guardado en este cerebro es solo de fábrica (o solo su idioma)? Entonces sigue la base. */
+function onlyFactory(own: Record<string, any>): boolean {
+  const keys = Object.keys(own).filter(k => k !== 'workLang');
+  if (!keys.length) return true;
+  const mine = parse(own, defaults()) as unknown as Record<string, any>, fab = defaults() as unknown as Record<string, any>;
+  return BASE_KEYS.filter(k => k !== 'thresholdSet').every(k => JSON.stringify(mine[k]) === JSON.stringify(fab[k])) && !own.thresholdSet;
+}
+/** De dónde salen los ajustes de este cerebro: «propios» (alguien los cambió), «base» (los del administrador) o «fabrica». */
+export function settingsSource(vaultPath: string): 'propios' | 'base' | 'fabrica' {
+  const own = readJson(file(vaultPath));
+  if (own && !onlyFactory(own)) return 'propios';
+  return loadBase() ? 'base' : 'fabrica';
+}
+/** Deja que este cerebro siga la base: borra sus ajustes propios y conserva su idioma. */
+export function resetToBase(vaultPath: string): void {
+  const own = readJson(file(vaultPath)) || {};
+  fs.mkdirSync(dir(vaultPath), { recursive: true });
+  fs.writeFileSync(file(vaultPath), JSON.stringify(own.workLang === 'en' || own.workLang === 'es' ? { workLang: own.workLang } : {}, null, 2));
+}
+/** Fija solo el idioma, sin volver «propios» los demás ajustes. */
+export function setWorkLang(vaultPath: string, lang: 'es' | 'en'): void {
+  const own = readJson(file(vaultPath)) || {};
+  fs.mkdirSync(dir(vaultPath), { recursive: true });
+  fs.writeFileSync(file(vaultPath), JSON.stringify({ ...own, workLang: lang }, null, 2));
+}
+
 export function loadSettings(vaultPath: string): CerebroSettings {
   const d = defaults();
+  const own = readJson(file(vaultPath)); const base = loadBase()?.settings;
+  if (!own && !base) return d;
+  // La base va debajo; lo propio (si alguien lo cambió) va encima. Un archivo con solo lo de fábrica (o solo el idioma) sigue la base.
+  const s = base && (!own || onlyFactory(own)) ? { ...base, ...(own?.workLang ? { workLang: own.workLang } : {}) } : (own || {});
+  return parse(s, d);
+}
+function parse(s: Record<string, any>, d: CerebroSettings): CerebroSettings {
   try {
-    const s = JSON.parse(fs.readFileSync(file(vaultPath), 'utf8'));
     const str = (v: unknown, f: string) => (typeof v === 'string' && /^[\w.:\-/]{1,80}$/.test(v) ? v : f);
     const num = (v: unknown, f: number, lo: number, hi: number) => (typeof v === 'number' && v >= lo && v <= hi ? v : f);
     // Compatibilidad: un «mode» guardado sin «auto» significa todo o nada.
@@ -60,6 +114,8 @@ export function loadSettings(vaultPath: string): CerebroSettings {
   } catch { return d; }
 }
 export function saveSettings(vaultPath: string, patch: Record<string, unknown>): CerebroSettings {
+  // Cambiar solo el idioma no vuelve «propios» los demás ajustes (el cerebro sigue la base).
+  if (Object.keys(patch).length === 1 && (patch.workLang === 'es' || patch.workLang === 'en')) { setWorkLang(vaultPath, patch.workLang); return loadSettings(vaultPath); }
   const cur = loadSettings(vaultPath);
   // «mode» como atajo: auto = todo solo; proponer = todo espera.
   const fromMode = patch.mode === 'auto' ? Object.fromEntries(AUTO_KINDS.map(k => [k, true])) : patch.mode === 'proponer' ? Object.fromEntries(AUTO_KINDS.map(k => [k, false])) : {};

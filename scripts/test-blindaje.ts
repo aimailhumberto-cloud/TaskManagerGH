@@ -144,6 +144,7 @@ async function main() {
     plan.current = [{ name: 'registrar_novedad', arguments: { ficha: 'person-jenna-hector', resumen: 'Pidió muestras de Altitude para diciembre', fuente: 'llamada' } }];
     const h1 = await call(cerebro, 'POST', '/api/agent/cerebro', { action: 'pedir', text: 'Anota que Jenna Hector pidió muestras de Altitude para diciembre.', dryRun: true }, mia);
     t('H1 una llave de persona que pide ensayo: se trabaja de verdad y se le avisa', h1.j?.ensayo === undefined && (h1.j?.status === 'aplicado' || h1.j?.status === 'pendiente') && /no ensayan/.test(JSON.stringify(h1.j?.entrada?.arreglos || [])), JSON.stringify(h1.j).slice(0, 300));
+    t('H1b el primer pedido del agente de una persona fija el idioma de su cerebro (el de lo que le escribió)', (await import('../src/lib/cerebro/settings')).loadSettings(vault).workLangSet === true);
     t('H2 y quedó guardado: en la ficha o en «Por aprobar»', h1.j?.status === 'aplicado' ? /muestras de Altitude/.test(fs.readFileSync(path.join(vault, '01-Internal-Clients', 'Person - Jenna Hector.md'), 'utf8')) : E.listRequests(vault).some(r => r.id === h1.j?.id && r.status === 'pendiente'), `${h1.j?.status}`);
     plan.current = [{ name: 'registrar_novedad', arguments: { ficha: 'person-jenna-hector', resumen: 'Confirmó el pedido de muestras', fuente: 'llamada' } }];
     const h3 = await call(cerebro, 'POST', '/api/agent/cerebro', { action: 'pedir', text: 'Anota que Jenna Hector confirmó el pedido de muestras.', preview: true });
