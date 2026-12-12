@@ -17,6 +17,8 @@ export async function middleware(request: NextRequest) {
   const en = wantsEn(request);
   const path = request.nextUrl.pathname;
   if (externalRouteBlocked(path, { TASKMANAGER_LOCAL_ONLY: process.env.TASKMANAGER_LOCAL_ONLY, TASKMANAGER_EXTERNAL_ACTIONS_ENABLED: process.env.TASKMANAGER_EXTERNAL_ACTIONS_ENABLED })) return NextResponse.json({ error: en ? 'External action disabled in this installation.' : 'Acción externa deshabilitada en esta instalación.' }, { status: 503 });
+  // Descubrimiento OAuth del conector MCP: documentos públicos sin datos, para cualquiera (no son páginas de la app).
+  if (/^\/\.well-known\/oauth-(protected-resource|authorization-server)(\/|$)/.test(path)) return NextResponse.next();
   // Cuentas con cerebro propio: confinadas a su Cerebro, haya o no login obligatorio.
   const payload = await edgeSessionPayload(request.cookies.get('hermes_session')?.value || '', process.env.SESSION_SECRET);
   const own = ownBrainDecision(path, payload?.brain);

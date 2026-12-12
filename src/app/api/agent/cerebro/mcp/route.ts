@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveBrain } from '@/lib/brains';
 import { GPT_INSTRUCTIONS } from '@/lib/cerebro/connector';
+import { publicOrigin, resourceMetadataUrl } from '@/lib/oauth';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
@@ -61,7 +62,8 @@ function keyHeaders(req: NextRequest): Headers | null {
   return h;
 }
 
-const unauthorized = (msg: string) => NextResponse.json(fail(null, -32001, msg), { status: 401, headers: { 'WWW-Authenticate': 'Bearer realm="cerebro"' } });
+/** 401 con la pista de descubrimiento (RFC 9728): así el cliente encuentra el OAuth solo. */
+const unauthorized = (req: NextRequest, msg: string, invalid = false) => NextResponse.json(fail(null, -32001, msg), { status: 401, headers: { 'WWW-Authenticate': `Bearer realm="cerebro", resource_metadata="${resourceMetadataUrl(publicOrigin(req))}"${invalid ? ', error="invalid_token"' : ''}` } });
 
 async function callTool(req: NextRequest, headers: Headers, name: string, args: any): Promise<{ content: { type: 'text'; text: string }[]; isError?: boolean; structuredContent?: unknown }> {
   const { GET, POST } = await import('../route');
@@ -122,10 +124,10 @@ async function handle(req: NextRequest, headers: Headers, m: Rpc): Promise<objec
 
 export async function POST(req: NextRequest) {
   const headers = keyHeaders(req);
-  if (!headers) return unauthorized('Falta la llave de agente: Authorization: Bearer <llave>.');
+  if (!headers) return unauthorized(req, 'Falta la llave de agente: Authorization: Bearer <llave>.');
   // La llave se valida aquí también, para que un conector mal configurado falle al conectar y no en la primera herramienta.
   const r = resolveBrain({ headers: req.headers, path: '/api/agent/cerebro', method: 'GET' });
-  if (!r.ok) return unauthorized(r.error || 'Llave no válida.');
+  if (!r.ok) return unauthorized(req, r.error || 'Llave no válida.', true);
   let msg: unknown;
   try { msg = await req.json(); } catch { return NextResponse.json(fail(null, -32700, 'JSON inválido.'), { status: 400 }); }
   if (Array.isArray(msg)) {
@@ -136,7 +138,7 @@ export async function POST(req: NextRequest) {
   return out ? NextResponse.json(out) : new NextResponse(null, { status: 202 });
 }
 
-// Sin sesiones ni flujo del servidor: GET (SSE) y DELETE no aplican.
-const notAllowed = () => new NextResponse(null, { status: 405, headers: { Allow: 'POST' } });
+// Sin sesiones ni flujo del servidor: GET (SSE) y DELETE no aplican. Sin llave, GET también responde 401 para que el cliente descubra el OAuth.
+const notAllowed = (req: NextRequest) => (keyHeaders(req) ? new NextResponse(null, { status: 405, headers: { Allow: 'POST' } }) : unauthorized(req, 'Falta la llave de agente.'));
 export const GET = notAllowed;
 export const DELETE = notAllowed;

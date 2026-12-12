@@ -17,8 +17,9 @@ export interface GateInput {
 
 export const loginRequiredFrom = (value?: string) => value === '1' || value === 'true';
 
-/** Rutas que nunca piden sesión: el propio login, el webhook de Telegram (se asegura aparte). */
-const ALWAYS_OPEN = [/^\/(login|setup)(\/|$)/, /^\/api\/auth\/(login|logout|csrf|setup)(\/|$)/, /^\/api\/telegram(\/|$)/];
+/** Rutas que nunca piden sesión: el propio login, el webhook de Telegram (se asegura aparte) y el OAuth del conector MCP
+ *  (descubrimiento y registro son públicos por norma; aprobar exige sesión dentro de la ruta; el MCP valida la llave dentro de la ruta). */
+const ALWAYS_OPEN = [/^\/(login|setup)(\/|$)/, /^\/\.well-known\/oauth-(protected-resource|authorization-server)(\/|$)/, /^\/api\/oauth\/(register|token|authorize)$/, /^\/api\/agent\/cerebro\/mcp$/, /^\/api\/auth\/(login|logout|csrf|setup)(\/|$)/, /^\/api\/telegram(\/|$)/];
 
 export function gateDecision(i: GateInput): GateDecision {
   if (!i.loginRequired) return 'allow';
@@ -46,7 +47,7 @@ export function serviceKeyMatches(headers: { get(name: string): string | null },
  */
 const OWN_BRAIN_ALLOWED = [
   /^\/(inicio|cerebro|pedir|tasks|mi-agenda|mis-tareas|mi-agente|conexiones|scorecard|store-check|compania|usuarios|cambiar-clave|login|setup)(\/|$)/,
-  /^\/api\/auth(\/|$)/, /^\/api\/scorecard(\/|$)/, /^\/api\/connections(\/|$)/, /^\/api\/connect\/microsoft\/(start|callback)$/, /^\/api\/store-checks(\/|$)/, /^\/api\/admin(\/|$)/, /^\/api\/people(\/|$)/, /^\/api\/keys(\/|$)/, /^\/api\/brain-view(\/|$)/,
+  /^\/api\/auth(\/|$)/, /^\/api\/scorecard(\/|$)/, /^\/api\/connections(\/|$)/, /^\/api\/connect\/microsoft\/(start|callback)$/, /^\/api\/store-checks(\/|$)/, /^\/api\/admin(\/|$)/, /^\/api\/people(\/|$)/, /^\/api\/keys(\/|$)/, /^\/api\/brain-view(\/|$)/, /^\/api\/oauth\/(register|token|authorize)$/,
   /^\/api\/agent\/(brain|tasks|dots-sleep|vault-sync|shared|dashboard|kpis|agenda|assets|changes|brief|map|search|dossier|cerebro)(\/|$)/,
 ];
 export function ownBrainDecision(path: string, brain: unknown): 'allow' | 'redirect' | 'deny' {

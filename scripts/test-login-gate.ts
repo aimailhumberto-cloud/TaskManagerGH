@@ -10,6 +10,8 @@ eq('login abierto', gateDecision({ ...base, path: '/login' }), 'allow');
 eq('auth login abierto', gateDecision({ ...base, path: '/api/auth/login' }), 'allow');
 eq('auth me cerrado', gateDecision({ ...base, path: '/api/auth/me' }), 'deny');
 eq('setup abierto', gateDecision({ ...base, path: '/setup' }), 'allow'); eq('api setup abierto', gateDecision({ ...base, path: '/api/auth/setup' }), 'allow'); eq('admin cerrado', gateDecision({ ...base, path: '/api/admin/users' }), 'deny');
+for (const p of ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/api/agent/cerebro/mcp', '/.well-known/oauth-authorization-server', '/api/oauth/register', '/api/oauth/token', '/api/oauth/authorize', '/api/agent/cerebro/mcp']) eq('oauth abierto ' + p, gateDecision({ ...base, path: p }), 'allow');
+eq('oauth otra ruta cerrada', gateDecision({ ...base, path: '/api/oauth/otra' }), 'deny'); eq('mcp no abre el cerebro', gateDecision({ ...base, path: '/api/agent/cerebro' }), 'deny'); eq('mcp no abre subrutas', gateDecision({ ...base, path: '/api/agent/cerebro/mcp/x' }), 'deny');
 eq('telegram abierto', gateDecision({ ...base, path: '/api/telegram' }), 'allow');
 eq('sesion entra', gateDecision({ ...base, sessionValid: true, path: '/cerebro' }), 'allow');
 eq('sesion api', gateDecision({ ...base, sessionValid: true, path: '/api/tasks' }), 'allow');

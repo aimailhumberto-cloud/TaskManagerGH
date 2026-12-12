@@ -44,7 +44,9 @@ export default function LoginPage() {
 
       if (response.ok && data.success) {
         // Redirect to homepage upon successful auth
-        window.location.href = data.user?.mustChange ? '/cambiar-clave' : '/';
+        // Si vino a aprobar un conector (OAuth), vuelve a esa pantalla. Solo esa ruta: nada de redirecciones abiertas.
+        const next = new URLSearchParams(window.location.search).get('next') || '';
+        window.location.href = data.user?.mustChange ? '/cambiar-clave' : next.startsWith('/api/oauth/authorize?') ? next : '/';
       } else {
         setError(data.error || 'Credenciales de acceso inválidas. Revisa tus datos.');
       }
