@@ -8,6 +8,9 @@
  * Todo sale del cerebro vivo; nada se inventa. En la fase 3 el Cerebro (IA) redacta encima de esto.
  */
 import { eventosDe, type Evento } from './cerebro/eventos/evento';
+import { fichaDelDueno } from './cerebro/eventos/dueno';
+/** Fichas «centro»: conectadas a casi todo; no arrastran eventos a la consulta de otra ficha. */
+const EV_HUB = new Set(['brand', 'core', 'department', 'market', 'catalog', 'product']);
 import * as path from 'path';
 import { loadBrainGraph, getBrainNodeDetail, getUnifiedBrainTasks, getVaultPath, getPanamaDate, getVaultVersion, type BrainNode } from './smjBrainService';
 import { readJournal, type JournalEntry } from './journal';
@@ -365,12 +368,17 @@ export function dossier(input: { q?: string; nodeIds?: string[]; size?: DossierS
   const agenda = upcoming(dateStr, 45).filter(o => kws.some(k => norm(`${o.title} ${o.notes || ''} ${o.location || ''}`).includes(k))).slice(0, L.agenda);
   const changes = L.changes ? journalFor(new Set(focus.map(rel)), 14, L.changes) : [];
   const figures: any[] = [];
-  for (const d of tasks.distributors) { const n = focus.find(f => norm(displayTitle(f.title)) === norm(d.name) || norm(f.frontmatter?.company_name) === norm(d.name) || norm(f.frontmatter?.short_name) === norm(d.name)); if (n) figures.push({ name: `Cuota ${displayTitle(n.title)}`, target: d.targetCasesYear ?? null, actual: d.actualCasesYTD ?? null, compliance: typeof d.complianceRate === 'number' ? d.complianceRate : null, status: d.status, ...src(n) }); }
-  for (const k of listKpis(getVaultPath())) if (kws.some(w => norm(k.name).includes(w))) figures.push({ name: k.name, value: k.value, unit: k.unit, target: k.target, period: k.period, updatedAt: k.updatedAt, from: 'kpis', verification: null });
+  for (const d of tasks.distributors) { const n = focus.find(f => norm(displayTitle(f.title)) === norm(d.name) || norm(f.frontmatter?.company_name) === norm(d.name) || norm(f.frontmatter?.short_name) === norm(d.name)); if (n) figures.push({ name: `Cuota ${displayTitle(n.title)}`, target: d.targetCasesYear ?? null, actual: d.actualCasesYTD ?? null, compliance: typeof d.complianceRate === 'number' ? d.complianceRate : null, status: d.status, como: tr('Se cambia o se quita con corregir_cuota (espera aprobación).', 'Changed or removed with corregir_cuota (waits for approval).'), ...src(n) }); }
+  for (const k of listKpis(getVaultPath())) if (kws.some(w => norm(k.name).includes(w))) figures.push({ name: k.name, value: k.value, unit: k.unit, target: k.target, period: k.period, updatedAt: k.updatedAt, id: k.id, from: 'kpis', como: tr('Se corrige con registrar_indicador; se borra con borrar_indicador (espera aprobación).', 'Corrected with registrar_indicador; deleted with borrar_indicador (waits for approval).'), verification: null });
   // Lo que pasó (motor de eventos): los eventos de las fichas del núcleo Y de su gente, una sola vez cada uno, lo más nuevo primero.
   // De ahí salen también los hilos de correo (para saber en cuál responder) y los archivos (dónde están).
-  const evIds = new Set<string>([...focus.map(n => n.id), ...contacts.map(c => String(c.from || '')).filter(id => ix.byId.has(id))]);
-  let evs: Evento[] = []; try { evs = eventosDe(getVaultPath(), evIds, { dias: 90, limit: size === 'breve' ? 4 : size === 'completo' ? 25 : 10 }); } catch {}
+  // Cuenta todo evento que nombra a lo que se preguntó. Las fichas «centro» (marcas, la casa matriz, departamentos, mercados) que salen
+  // por estar conectadas a todo, y la gente alrededor (contactos), solo cuentan si fueron el tema o participaron; el dueño del cerebro
+  // nunca arrastra eventos (sale en casi todos). Así una nota de Loblaw no aparece como «lo último» de SanCas.
+  let ownerId = ''; try { ownerId = fichaDelDueno()?.id || ''; } catch {}
+  const evIds = new Set<string>([...matched, ...core.filter(n => !EV_HUB.has(n.type))].map(n => n.id).filter(id => id !== ownerId || mids.has(id)));
+  const evPart = new Set<string>(contacts.map(c => String(c.from || '')).filter(id => id !== ownerId && ix.byId.get(id)?.type === 'person' && !evIds.has(id)));
+  let evs: Evento[] = []; try { evs = eventosDe(getVaultPath(), evIds, { dias: 90, limit: size === 'breve' ? 4 : size === 'completo' ? 25 : 10, soloParticipo: evPart }); } catch {}
   const eventos = evs.map(e => ({ fecha: e.fecha, tipo: e.tipo, resumen: e.resumen.slice(0, 400), tema: e.tema?.title || null, participaron: e.participantes.map(p => p.title), mencionados: e.mencionados.map(m => m.title),
     ...(e.correo?.asunto || e.correo?.hilo ? { correo: { asunto: e.correo?.asunto || null, de: e.correo?.de || null, hilo: e.correo?.hilo || null } } : {}),
     ...(e.archivos.length ? { archivos: e.archivos.map(a => ({ nombre: a.nombre, enlace: a.url || a.ruta || null })) } : {}), from: `evento:${e.id}`, verification: null }));

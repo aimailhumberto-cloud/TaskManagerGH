@@ -152,7 +152,7 @@ export function findRepeat(vault: string, text: string): CerebroRequest | undefi
 const FRESH = /^\s*(agenda|agendar|crea|crear|registra|registrar|anota|anotar|marca|marcar|borra|borrar|mueve|mover|cancela|cancelar|haz|hacer|pon|poner|env[ií]a|enviar|actualiza|actualizar|cambia|cambiar|a[ñn]ade|agrega|agregar|add|create|register|schedule|move|delete|update|log|send)\b/i;
 /** Cues de respuesta: «sí», «es…», «se llama…», «el de…». */
 const ANSWERY = /^\s*(s[ií]|no|es\b|son\b|se llama|el de\b|la de\b|ser[ií]a|yes|it is|it's|that one|the one)/i;
-export interface Continua { id?: string; why: string; candidates: { id: string; score: number }[] }
+export interface Continua { id?: string; why: string; candidates: { id: string; score: number; shared?: number }[] }
 /**
  * Continuidad: ¿este mensaje sin id continúa un caso abierto de quien pide? Solo casos que esperan respuesta (pregunta).
  * Se toma como respuesta si hay UN caso y el mensaje es corto y no parece un pedido nuevo, o si uno solo coincide claramente.
@@ -169,15 +169,16 @@ export function continuaCaso(vault: string, text: string, opts: { loose?: boolea
     const shared = [...mine].filter(w => corpus.has(w)).length;
     return { id: r.id, shared, score: mine.size ? shared / mine.size : 0 };
   }).sort((a, b) => b.shared - a.shared || b.score - a.score);
-  const candidates = scored.filter(x => x.shared > 0).map(x => ({ id: x.id, score: Math.round(x.score * 100) / 100 }));
-  const short = text.trim().length <= 300; const fresh = FRESH.test(text) && !ANSWERY.test(text);
+  const candidates = scored.filter(x => x.shared > 0).map(x => ({ id: x.id, score: Math.round(x.score * 100) / 100, shared: x.shared }));
+  // Una respuesta que empieza con «sí», «no», «es…» puede venir larga (con el detalle de lo que hay que hacer): se toma como respuesta hasta 2000 caracteres.
+  const answery = ANSWERY.test(text); const short = text.trim().length <= (answery ? 2000 : 300); const fresh = FRESH.test(text) && !answery;
   if (opts.loose) { // «responder» sin id: lo explícito pesa más que lo parecido
     if (open.length === 1) return { id: open[0].id, why: 'único caso abierto', candidates };
     if (scored[0].shared >= 1 && (scored.length === 1 || scored[0].shared > scored[1].shared)) return { id: scored[0].id, why: 'coincide con su pregunta', candidates };
     return { why: 'varios abiertos y ninguno destaca', candidates: open.map(r => ({ id: r.id, score: 0 })) };
   }
   if (fresh || !short) return { why: 'parece un pedido nuevo', candidates };
-  if (open.length === 1 && (scored[0].shared >= 1 || ANSWERY.test(text))) return { id: open[0].id, why: 'único caso abierto y el mensaje lo contesta', candidates };
+  if (open.length === 1 && (scored[0].shared >= 1 || answery)) return { id: open[0].id, why: 'único caso abierto y el mensaje lo contesta', candidates };
   if (scored[0].shared >= 2 && (scored.length === 1 || scored[0].shared > scored[1].shared)) return { id: scored[0].id, why: 'coincide con su pregunta', candidates };
   // Corto y sin verbo de pedido: podría ser una respuesta suelta («MEDIMEX»). No se junta, pero se enlaza a lo que espera.
   return { why: 'coincidencia dudosa', candidates: candidates.length ? candidates : open.slice(0, 3).map(r => ({ id: r.id, score: 0 })) };
@@ -549,7 +550,7 @@ export async function pedir(input: { text: string; deep?: boolean; dryRun?: bool
   // Borrar, verificar y compartir solo valen si lo dice el PEDIDO (o la respuesta de quien pide), nunca porque lo diga el expediente.
   if (md || input.fromFile) {
     const said = `${input.order || shown}\n${dialog.map(d => d.a || '').join('\n')}`;
-    const ASKED: Record<string, RegExp> = { borrar_ficha: /(borr|elimin|quita la ficha|delete|remove)/i, marcar_verificado: /(verific|verif)/i, compartir: /(compart|share|visib)/i };
+    const ASKED: Record<string, RegExp> = { borrar_ficha: /(borr|elimin|quita la ficha|delete|remove)/i, marcar_verificado: /(verific|verif)/i, compartir: /(compart|share|visib)/i, borrar_indicador: /(borr|elimin|quit|delete|remove)/i, corregir_cuota: /(cuota|quota|meta\b|target|forecast)/i };
     const dropped = ops.filter(o => ASKED[o.name] && !ASKED[o.name].test(said));
     if (dropped.length) { ops = ops.filter(o => !dropped.includes(o)); supuso.push(tr(`El expediente traía una instrucción de ${dropped.map(o => o.name.replace(/_/g, ' ')).join(', ')}: no la seguí, porque eso solo se pide en el pedido.`, `The case file carried an instruction to ${dropped.map(o => o.name.replace(/_/g, ' ')).join(', ')}: I did not follow it, because that can only be asked in the request.`)); }
     if (!ops.length) return done({ ...stats(), status: 'no_entendido', message: supuso.join(' ') });
@@ -721,6 +722,34 @@ export function pendientes(vault: string, onlyMine = false): Pendiente[] {
 export function followUp(vault: string, onlyMine = false): { total: number; viejos: number; texto: string; lista: Pendiente[] } | null {
   const lista = pendientes(vault, onlyMine); if (!lista.length) return null; const viejos = lista.filter(p => p.dias >= 1).length;
   return { total: lista.length, viejos, lista: lista.slice(0, 20), texto: tr(`Hay ${lista.length} pendiente(s) de seguimiento${viejos ? `, ${viejos} de más de un día` : ''}. No se cierran solos: cada uno se completa, se cierra o se cancela con motivo.`, `There are ${lista.length} follow-up item(s)${viejos ? `, ${viejos} older than a day` : ''}. They do not close on their own: each one is completed, closed, or cancelled with a reason.`) };
+}
+/**
+ * Tareas abiertas de las fichas, para «pendientes»: las vencidas primero (las más atrasadas arriba), luego las de hoy y los
+ * próximos `dias` días. Los casos abiertos del Cerebro van aparte (followUp); esto es lo que la persona tiene por hacer.
+ */
+export function tareasAbiertas(opts: { dias?: number; limit?: number; now?: Date } = {}): { vencidas: number; proximas: number; sinFecha: number; texto: string; lista: { id: string; titulo: string; vence: string | null; vencida: boolean; prioridad: string; ficha: string; fichaId: string; diasAtraso?: number }[] } {
+  const now = opts.now || new Date(); const today = opts.now ? now.toISOString().slice(0, 10) : getPanamaDate().dateStr;
+  const until = new Date(now.getTime() + (opts.dias ?? 7) * 864e5).toISOString().slice(0, 10);
+  let all: ReturnType<typeof getUnifiedBrainTasks>['tasks'] = []; try { all = getUnifiedBrainTasks().tasks.filter(t => !t.isCompleted); } catch {}
+  const due = (t: { dueDate?: string }) => String(t.dueDate || '').slice(0, 10);
+  const venc = all.filter(t => due(t) && due(t) < today).sort((a, b) => due(a).localeCompare(due(b)));
+  const prox = all.filter(t => due(t) && due(t) >= today && due(t) <= until).sort((a, b) => due(a).localeCompare(due(b)));
+  const sinFecha = all.filter(t => !due(t)).length;
+  const row = (t: typeof all[number]) => ({ id: t.id, titulo: t.title, vence: due(t) || null, vencida: !!due(t) && due(t) < today, prioridad: t.priority, ficha: displayTitle(t.sourceNodeTitle || t.sourceNodeId), fichaId: t.sourceNodeId,
+    ...(due(t) && due(t) < today ? { diasAtraso: Math.round((Date.parse(today) - Date.parse(due(t))) / 864e5) } : {}) });
+  const lista = [...venc, ...prox].slice(0, opts.limit ?? 30).map(row);
+  const texto = !venc.length && !prox.length ? tr('No hay tareas vencidas ni para los próximos días.', 'There are no overdue tasks and none due in the next few days.')
+    : tr(`${venc.length} tarea(s) vencida(s) y ${prox.length} para los próximos ${opts.dias ?? 7} días${sinFecha ? ` (más ${sinFecha} sin fecha)` : ''}.`, `${venc.length} overdue task(s) and ${prox.length} due in the next ${opts.dias ?? 7} days${sinFecha ? ` (plus ${sinFecha} with no date)` : ''}.`);
+  return { vencidas: venc.length, proximas: prox.length, sinFecha, texto, lista };
+}
+/**
+ * Una pregunta del Cerebro que se contestó con un pedido nuevo (no con «responder»): cuando ese caso nuevo se aplica o queda
+ * por aprobar, la pregunta se cierra como «reemplazada» por él, para que no quede abierta. Solo si sigue esperando respuesta.
+ */
+export function cerrarPregunta(vault: string, id: string, porCaso: string): boolean {
+  const r = listRequests(vault).find(x => x.id === id); if (!r || r.status !== 'pregunta') return false;
+  saveRequest(vault, { ...r, status: 'reemplazado', replacedBy: porCaso, esperaPersona: false, closedAt: new Date().toISOString(), message: tr(`La respuesta llegó como el caso ${porCaso}.`, `The answer came as case ${porCaso}.`) });
+  return true;
 }
 /** Cancelar un caso abierto, con motivo. Queda cerrado «sin cambios» y registrado quién lo canceló y por qué. */
 export function cancelar(id: string, motivo: string): { ok: boolean; status: number; error?: string; request?: CerebroRequest } {

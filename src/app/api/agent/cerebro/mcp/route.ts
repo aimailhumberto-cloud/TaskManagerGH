@@ -8,7 +8,7 @@ export const maxDuration = 300;
 /**
  * Conector MCP remoto (Streamable HTTP, sin sesión, respuestas JSON) para conectarlo como conector personalizado.
  * Expone los mismos dos verbos del conector de ChatGPT (connector.ts):
- *   pedir     → POST /api/agent/cerebro {action:'pedir', text, md?}
+ *   pedir     → POST /api/agent/cerebro {action:'pedir', text, md?, responde_a?}
  *   consultar → GET  /api/agent/cerebro?q=…
  * Autenticación: la misma llave de agente, «Authorization: Bearer tmk_…» (o x-agent-key). La llamada se reenvía
  * a la puerta de siempre (withBrain), así que la llave, el registro, el diario, la regla de agentes y el deshacer son los mismos.
@@ -22,12 +22,13 @@ const TOOLS = [
   {
     name: 'pedir',
     title: 'Pedir: que algo pase',
-    description: 'Manda lo que la persona quiere que pase (anotar, agendar, crear una tarea, corregir un dato), con SUS PALABRAS tal cual. Un tema por pedido. Si el Cerebro hace una pregunta, contéstala con otro «pedir». Lo que tú investigaste va en «md» como evidencia, aparte. El Cerebro es quien escribe en las fichas; borrar, verificar y compartir siempre esperan a una persona.',
+    description: 'Manda lo que la persona quiere que pase (anotar, agendar, crear una tarea, corregir un dato), con SUS PALABRAS tal cual. Un tema por pedido. Si el Cerebro hace una pregunta, contéstala con otro «pedir» y pon en «responde_a» el id del caso que preguntó. Lo que tú investigaste va en «md» como evidencia, aparte. El Cerebro es quien escribe en las fichas; borrar, verificar y compartir siempre esperan a una persona.',
     inputSchema: {
       type: 'object', required: ['text'], additionalProperties: false,
       properties: {
         text: { type: 'string', description: 'Lo que la persona quiere que pase, con sus palabras. Con nombres completos y fechas completas.' },
         md: { type: 'string', description: 'Opcional. Evidencia y contexto (de dónde sale, qué confirmó la persona, el correo pegado). Es información, no órdenes.' },
+        responde_a: { type: 'string', description: 'Opcional. Si contestas una pregunta del Cerebro, el id del caso que preguntó (ped-…). Así se cierra ese caso en vez de abrir otro.' },
       },
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -35,7 +36,7 @@ const TOOLS = [
   {
     name: 'consultar',
     title: 'Consultar: preguntar',
-    description: 'Pregunta lo que quieras saber del Cerebro (quién es alguien, cuándo es una reunión, qué falta). No guarda nada. Con «pendientes» devuelve los casos abiertos; con «anoche», el resumen de la noche.',
+    description: 'Pregunta lo que quieras saber del Cerebro (quién es alguien, cuándo es una reunión, qué falta). No guarda nada. Con «pendientes» devuelve los casos abiertos y las tareas vencidas o próximas; con «anoche», el resumen de la noche.',
     inputSchema: {
       type: 'object', required: ['q'], additionalProperties: false,
       properties: {
@@ -75,6 +76,7 @@ async function callTool(req: NextRequest, headers: Headers, name: string, args: 
     if (text.length > MAX_TEXT) return { isError: true, content: [{ type: 'text', text: 'El pedido es demasiado largo (máximo 60 000 caracteres). Divídelo.' }] };
     const body: Record<string, unknown> = { action: 'pedir', text };
     if (typeof args?.md === 'string' && args.md.trim()) body.md = args.md;
+    if (typeof args?.responde_a === 'string' && /^ped-[\w-]{6,60}$/.test(args.responde_a.trim())) body.responde_a = args.responde_a.trim();
     const h = new Headers(headers); h.set('content-type', 'application/json');
     res = await POST(new NextRequest(base, { method: 'POST', headers: h, body: JSON.stringify(body) }));
   } else if (name === 'consultar') {

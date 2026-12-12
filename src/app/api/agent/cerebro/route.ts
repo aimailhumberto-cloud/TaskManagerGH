@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { withBrain } from '@/lib/brains';
 import { currentBrain } from '@/lib/brainContext';
-import { pedir, pedirVarios, responder, consultar, decidir, listRequests, usageSummary, canDecide, openCases, caseNews, followUp, cancelar, advanceStale, findRepeat, continuaCaso, type CerebroRequest } from '@/lib/cerebro/engine';
+import { pedir, pedirVarios, responder, consultar, decidir, listRequests, usageSummary, canDecide, openCases, caseNews, followUp, cancelar, advanceStale, findRepeat, continuaCaso, tareasAbiertas, cerrarPregunta, type CerebroRequest } from '@/lib/cerebro/engine';
 import { caseOf, caseLine } from '@/lib/cerebro/cases';
 import { agentGuide } from '@/lib/cerebro/guide';
 import { readExpediente, templateList, templateMd, autoExpediente } from '@/lib/cerebro/expediente';
@@ -87,7 +87,7 @@ async function getInner(ctx: NonNullable<ReturnType<typeof currentBrain>>, sp: U
   if (sp.get('openapi')) { const { openApiSpec, GPT_INSTRUCTIONS } = await import('@/lib/cerebro/connector'); return NextResponse.json({ ok: true, instrucciones: GPT_INSTRUCTIONS, esquema: openApiSpec(origin) }); }
   if (sp.get('q')) {
     const qn = String(sp.get('q')).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[¿?¡!.]/g, '').replace(/\s+/g, ' ').trim();
-    if (/^(mis |los |que |cuales son mis |que hay |hay )?(pendientes|casos|casos abiertos|tareas del cerebro|que esta pendiente|que queda pendiente|que falta)$/.test(qn)) return NextResponse.json({ ok: true, ...caseExtras(ctx.vaultPath) });
+    if (/^(mis |los |que |cuales son mis |que hay |hay )?(pendientes|casos|casos abiertos|tareas del cerebro|que esta pendiente|que queda pendiente|que falta)$/.test(qn)) { const ex = caseExtras(ctx.vaultPath); const tareas = tareasAbiertas(); const casos = (ex as { seguimiento?: { total: number } }).seguimiento?.total || 0; return NextResponse.json({ ok: true, ...ex, tareas, message: [casos ? tr(`${casos} caso(s) del Cerebro esperan respuesta o aprobación.`, `${casos} Brain case(s) are waiting for an answer or approval.`) : tr('No hay casos del Cerebro abiertos.', 'There are no open Brain cases.'), tareas.texto].join(' ') }); }
     if (/^(anoche|que paso anoche|resumen de (la )?(manana|noche|anoche)|resumen de la mañana|como amanecio|que hizo el cerebro anoche)$/.test(qn)) { const n = latestNight(ctx.vaultPath); return NextResponse.json(n ? { ok: true, dia: n.dia, corridaEl: n.corridaEl, message: n.texto, sesion: n.sesion, digest: n.digest, auditoria: n.auditoria } : { ok: true, message: tr('Todavía no corrió ninguna noche.', 'No night has run yet.') }); }
   }
   if (sp.get('q')) { const r = await consultar(String(sp.get('q')), sizeOf(sp.get('size'))); return NextResponse.json(r, { status: r.status }); }
@@ -132,12 +132,24 @@ async function postInner(ctx: NonNullable<ReturnType<typeof currentBrain>>, b: a
     b = { ...b, text: String(b.text || b.q || '') }; action = 'pedir';
     arreglos.push(tr('Tu «consultar» traía un pedido para guardar; lo traté como «pedir».', 'Your “consultar” carried a request to save; I treated it as “pedir”.'));
   }
-  let relacionado: string[] | undefined;
-  if (isAgent() && action === 'pedir' && !b.dryRun && !(b.reemplaza || b.replaces) && !(typeof (b.md ?? b.expediente) === 'string' && String(b.md ?? b.expediente).trim())) {
+  // El agente dice a cuál pregunta responde («responde_a»): se contesta ese caso, aunque llegue como «pedir».
+  const respA = String(b.responde_a ?? b.respondeA ?? b.en_respuesta_a ?? b.answers ?? '').trim();
+  if (action === 'pedir' && respA) {
+    const q = listRequests(ctx.vaultPath).find(x => x.id === respA);
+    if (q && q.status === 'pregunta') { b = { ...b, id: respA }; action = 'responder'; arreglos.push(tr(`Lo tomé como la respuesta al caso ${respA}.`, `I took it as the answer to case ${respA}.`)); }
+    else arreglos.push(tr(`«responde_a» decía ${respA}, pero ese caso no está esperando respuesta; lo traté como un pedido nuevo.`, `“responde_a” said ${respA}, but that case is not waiting for an answer; I treated it as a new request.`));
+  }
+  let relacionado: string[] | undefined; let cierra: string | undefined;
+  // Continuidad también con «md»: una respuesta suele traer su evidencia aparte. Lo que cambia es el texto de la persona.
+  if (isAgent() && action === 'pedir' && !b.dryRun && !(b.reemplaza || b.replaces)) {
     // Continuidad: un mensaje sin id puede ser la respuesta a lo que el Cerebro preguntó. Si lo es, se contesta ese caso; si es dudoso, se enlaza.
     const c = continuaCaso(ctx.vaultPath, String(b.text || ''));
     if (c.id) { b = { ...b, id: c.id }; action = 'responder'; arreglos.push(tr(`Tu mensaje no traía id; lo tomé como la respuesta al caso ${c.id} (${c.why}).`, `Your message had no id; I took it as the answer to case ${c.id} (${c.why}).`)); }
-    else if (c.candidates.length) { relacionado = c.candidates.slice(0, 3).map(x => x.id); arreglos.push(tr(`Podría continuar el caso ${relacionado.join(', ')} (${c.why}); abrí uno nuevo enlazado. Si era la respuesta, contéstalo con {action:'responder', id, text}.`, `It might continue case ${relacionado.join(', ')} (${c.why}); I opened a new linked one. If it was the answer, reply with {action:'responder', id, text}.`)); }
+    else if (c.candidates.length) {
+      relacionado = c.candidates.slice(0, 3).map(x => x.id);
+      // Si UNA sola pregunta coincide claramente, el caso nuevo la cierra cuando se aplica o queda por aprobar (ya no queda colgada).
+      const strong = c.candidates.filter(x => (x.shared || 0) >= 2); if (strong.length === 1) cierra = strong[0].id;
+      arreglos.push(tr(`Podría continuar el caso ${relacionado.join(', ')} (${c.why}); abrí uno nuevo enlazado. Si era la respuesta, contéstalo con {action:'responder', id, text}.`, `It might continue case ${relacionado.join(', ')} (${c.why}); I opened a new linked one. If it was the answer, reply with {action:'responder', id, text}.`)); }
   }
   if (action === 'responder' && !listRequests(ctx.vaultPath).some(x => x.id === String(b.id || ''))) {
     const c = continuaCaso(ctx.vaultPath, String(b.text || ''), { loose: true });
@@ -148,7 +160,7 @@ async function postInner(ctx: NonNullable<ReturnType<typeof currentBrain>>, b: a
     const rep = findRepeat(ctx.vaultPath, String(b.text || '').trim());
     if (rep) return NextResponse.json({ ...rep, ok: true, repeated: true, ...caseExtras(ctx.vaultPath, rep), message: tr('Ya había recibido esto: es el caso que sigue abierto. No abrí otro. ', 'I had already received this: it is the case still open. I did not open another. ') + sayCase(rep), entrada: { recibi, arreglos } });
   }
-  const res = await postCore(ctx, relacionado ? { ...b, _relacionado: relacionado } : b, action);
+  const res = await postCore(ctx, relacionado ? { ...b, _relacionado: relacionado, ...(cierra ? { _cierra: cierra } : {}) } : b, action);
   if (!arreglos.length || !(res.headers.get('content-type') || '').includes('json')) return res;
   try { const j = await res.clone().json(); if (j && typeof j === 'object' && !Array.isArray(j)) return NextResponse.json({ ...j, entrada: { recibi, arreglos } }, { status: res.status }); } catch {}
   return res;
@@ -181,7 +193,9 @@ async function postCore(ctx: NonNullable<ReturnType<typeof currentBrain>>, b: an
     if (action === 'pedir') {
       const v = await pedirVarios({ relacionado: (b as any)._relacionado, text, deep: b.deep === true, dryRun: b.dryRun === true, replaces, ...motorIn(b), md: typeof (b.md ?? b.expediente) === 'string' ? String(b.md ?? b.expediente) : undefined });
       if (v.multi) return NextResponse.json({ ok: true, multi: true, status: 'varios', id: v.parts[0].id, parts: v.parts.map(p => ({ ...p, ...caseExtras(ctx.vaultPath, p, true), message: sayCase(p, b.dryRun === true) })), message: v.message, ...(b.dryRun === true ? {} : caseExtras(ctx.vaultPath)), next: tr('Cada tema es un pedido aparte: mira «parts» y sigue con el id de cada uno (responder, aprobar).', 'Each topic is a separate request: see “parts” and continue with each id (responder, aprobar).') });
-      return NextResponse.json({ ...v.one, ok: httpOf(v.one.status) < 400, ...caseExtras(ctx.vaultPath, v.one, b.dryRun === true), message: sayCase(v.one, b.dryRun === true) }, { status: httpOf(v.one.status) });
+      const cierra = typeof (b as any)._cierra === 'string' ? String((b as any)._cierra) : '';
+      const cerro = cierra && b.dryRun !== true && (v.one.status === 'aplicado' || v.one.status === 'pendiente') && cerrarPregunta(ctx.vaultPath, cierra, v.one.id);
+      return NextResponse.json({ ...v.one, ok: httpOf(v.one.status) < 400, ...caseExtras(ctx.vaultPath, v.one, b.dryRun === true), message: sayCase(v.one, b.dryRun === true), ...(cerro ? { cerroPregunta: cierra, aviso: tr(`La pregunta del caso ${cierra} quedó contestada con este caso y se cerró.`, `The question in case ${cierra} was answered by this case and closed.`) } : {}) }, { status: httpOf(v.one.status) });
     }
     const r = await pedir({ text: typeof b.source === 'string' && b.source.trim() ? `Fuente: ${b.source.trim().slice(0, 200)}\n\n${text}` : text, deep: b.deep === true, dryRun: b.dryRun === true, kind: 'leer', ...motorIn(b) });
     return NextResponse.json({ ...r, ok: httpOf(r.status) < 400, next: nextOf(r.status) }, { status: httpOf(r.status) });

@@ -11,7 +11,7 @@ import { getUnifiedBrainTasks, getVaultPath, resolveNodeFile, createBrainTask, c
 import { updateNoteFile, readNoteStrict } from '../vaultFiles';
 import { recordUpdate } from '../recordUpdate';
 import { upsertEvent, deleteEvent, listEvents } from '../agenda';
-import { setKpi } from '../kpis';
+import { setKpi, listKpis, deleteKpi } from '../kpis';
 import { setVisibility } from '../sharing';
 import { normLevel, LEVEL_NAMES } from '../privacy';
 /** «con» de compartir: lista o texto separado por comas. */
@@ -61,6 +61,8 @@ export const MENU: Record<string, Def> = {
   agendar: { level: 'sola', desc: 'Crea o mueve una reunión, llamada, viaje o evento. Pon en «con» SOLO los ids de las personas (o empresas) que el pedido nombra como participantes; nunca ciudades, mercados ni destinos; la app arma el título y lo anota en sus fichas. Si ya existe, lo mueve.', params: { titulo: 'tema corto, sin nombres de personas (ej.: «ver second brain»)', fecha: 'AAAA-MM-DD', con: 'lista de ids de fichas (personas, empresas) con quienes es', hora: 'HH:MM 24h (opcional)', hora_fin: 'HH:MM hora de llegada o de fin (ponla siempre que el pedido la diga)', tipo: 'reunion|viaje|evento', lugar: 'opcional', fecha_fin: 'AAAA-MM-DD si termina o llega otro día (ej. llega al día siguiente)', detalle: 'detalle completo en texto: aerolínea, número de vuelo, escala, y las dudas o avisos del pedido (ej. boleto sin verificar, zona horaria sin confirmar). No pierdas ningún dato del pedido.', ficha: 'id de la ficha principal (opcional)' }, required: ['titulo', 'fecha'], touches: a => linked(a) },
   cancelar_evento: { level: 'sola', desc: 'Quita un evento de la agenda.', params: { titulo: 'título exacto', fecha: 'AAAA-MM-DD' }, required: ['titulo', 'fecha'] },
   registrar_indicador: { level: 'sola', desc: 'Guarda el valor de un indicador (ventas, volumen…). Solo cifras que vengan en el pedido.', params: { nombre: 'nombre del indicador', valor: 'número', unidad: 'opcional', meta: 'número (opcional)', periodo: 'opcional', inicio: 'AAAA-MM-DD (opcional)', fin: 'AAAA-MM-DD (opcional)', arranque: 'valor de partida (opcional)', sentido: 'up|down (opcional; down si bajar es bueno)', nota: 'fuente de la cifra' }, required: ['nombre', 'valor'] },
+  borrar_indicador: { level: 'aprobar', desc: 'Pide borrar un indicador de la lista de indicadores (uno que ya no vale o se anotó mal). Siempre espera la aprobación de una persona. Para corregir el valor usa registrar_indicador.', params: { nombre: 'nombre exacto del indicador (o su id)', motivo: 'por qué ya no vale' }, required: ['nombre', 'motivo'] },
+  corregir_cuota: { level: 'aprobar', desc: 'Pide cambiar o quitar la cuota anual de cajas de un distribuidor (la «Cuota …» que sale en sus cifras). Sin «meta» la quita. Siempre espera la aprobación de una persona y se puede deshacer.', params: { ficha: 'id de la ficha del distribuidor', meta: 'cajas al año (número); omítela para quitar la cuota', motivo: 'por qué cambia o por qué ya no vale', fuente: 'de dónde sale la cifra nueva (obligatoria si das meta)' }, required: ['ficha', 'motivo'], touches: a => [a.ficha] },
   calificar_distribuidor: { level: 'sola', desc: 'Propone cifras del scorecard de un distribuidor (Distributor Scorecard): volumen contra meta, crecimiento, sell-out, agotados, días de pago, inventario, reclamos… Quedan POR ACEPTAR en el scorecard: no cuentan hasta que una persona las acepta. Úsala para esas cifras en vez de registrar_indicador.', params: { distribuidor: 'id de la ficha del distribuidor o su nombre', mes: 'AAAA-MM del mes que se califica', valores: `objeto {código: número}; porcentaje como número (96 para 96%). Códigos: ${SC_KPIS.map(k => `${k.id} (${k.name})`).join(', ')}`, nota: 'de dónde sale: correo, reporte, quién lo dijo (opcional)' }, required: ['distribuidor', 'mes', 'valores'], touches: () => [] },
   actualizar_campos: { level: 'sola', desc: 'Cambia datos de una ficha (teléfono, correo, cargo, ciudad…). No cambia identidad, permisos ni verificación.', params: { ficha: 'id de la ficha', campos: 'objeto {campo: valor}', ...ORIGIN_PARAMS }, required: ['ficha', 'campos'], touches: a => [a.ficha] },
   cambiar_nombre: { level: 'sola', desc: 'Cambia cómo se llama una ficha en pantalla (el título visible) y su nombre preferido: un «Dr.», «Miss», «Ms.» o una grafía corregida. El nombre anterior queda como alias. No toca el nombre ni el apellido, ni el archivo ni el id. Se puede deshacer.', params: { ficha: 'id de la ficha', nombre: 'el nombre completo tal como debe verse, con su trato (ej. «Miss Ana Mohamed»)', ...ORIGIN_PARAMS }, required: ['ficha', 'nombre'], touches: a => [a.ficha] },
@@ -90,6 +92,12 @@ const newId = (tipo: string, nombre: string) => `${structure().types[tipo]?.idPr
 /** El tipo de una ficha que ya existe (undefined si todavía no existe: p. ej. la crea el mismo plan). */
 const typeOf = (id: unknown): string | undefined => (loadBrainGraph().allNodes || []).find(n => n.id === String(id))?.type;
 
+/** Campos de la ficha donde vive la cuota anual de un distribuidor (smjBrainService lee primero annual_forecast_cases). */
+export const QUOTA_FIELDS = ['annual_forecast_cases', 'target_cases_year'] as const;
+/** Cajas al año: «100,092», «100 092» o 100092 → 100092 (la coma aquí es de miles, no decimal). */
+const cases = (v: unknown): number | null => { if (typeof v === 'number') return Number.isFinite(v) && v >= 0 && v < 1e9 ? Math.round(v) : null; const t = String(v ?? '').trim().replace(/[\s,]/g, ''); return /^\d+(\.\d+)?$/.test(t) && Number(t) < 1e9 ? Math.round(Number(t)) : null; };
+/** Un indicador de la lista por su id o su nombre (sin tildes ni mayúsculas). */
+const findKpi = (x: unknown) => { const s = nrm(x); if (!s) return undefined; const ks = listKpis(getVaultPath()); return ks.find(k => k.id === s || nrm(k.name) === s) || ks.find(k => k.id === slug(String(x || ''))); };
 /** Revisa una operación SIN escribir. Devuelve el error en palabras, o null si está bien. `created` = ids que el mismo plan crea antes. */
 export function validateOp(op: Op, created: Set<string> = new Set()): string | null {
   const def = MENU[op.name]; const a = op.args || {};
@@ -104,6 +112,13 @@ export function validateOp(op: Op, created: Set<string> = new Set()): string | n
     if (!scorecardDistributor(a.distribuidor)) return tr(`calificar_distribuidor: «${a.distribuidor}» no está en el scorecard. Usa el id de la ficha del distribuidor o su nombre exacto.`, `calificar_distribuidor: “${a.distribuidor}” is not in the scorecard. Use the distributor's note id or its exact name.`);
     if (!isYm(String(a.mes))) return tr('calificar_distribuidor: «mes» debe ser AAAA-MM.', 'calificar_distribuidor: “mes” must be YYYY-MM.');
     if (!scorecardValues(a.valores).length) return tr('calificar_distribuidor: «valores» necesita al menos un {código: número} con los códigos de la lista.', 'calificar_distribuidor: “valores” needs at least one {code: number} with the listed codes.');
+  }
+  if (op.name === 'borrar_indicador' && !findKpi(a.nombre)) return tr(`borrar_indicador: no hay un indicador «${a.nombre}». Indicadores: ${listKpis(getVaultPath()).map(k => k.name).join(', ') || 'ninguno'}.`, `borrar_indicador: there is no indicator “${a.nombre}”. Indicators: ${listKpis(getVaultPath()).map(k => k.name).join(', ') || 'none'}.`);
+  if (op.name === 'corregir_cuota') {
+    if (typeOf(a.ficha) && typeOf(a.ficha) !== 'distributor') return tr(`corregir_cuota: «${a.ficha}» no es un distribuidor.`, `corregir_cuota: “${a.ficha}” is not a distributor.`);
+    const hasMeta = a.meta !== undefined && a.meta !== null && a.meta !== '';
+    if (hasMeta) { const n = cases(a.meta); if (n === null || n < 0) return tr('corregir_cuota: «meta» debe ser un número de cajas (u omítela para quitar la cuota).', 'corregir_cuota: “meta” must be a number of cases (or leave it out to remove the quota).'); if (!String(a.fuente || '').trim()) return tr('corregir_cuota: con una meta nueva hace falta «fuente» (de dónde sale la cifra).', 'corregir_cuota: a new target needs “fuente” (where the figure comes from).'); }
+    else { const f = nodeOk(a.ficha); const n = f ? readNoteStrict(f) : null; if (n && n.ok && !QUOTA_FIELDS.some(k => n.frontmatter[k] !== undefined && n.frontmatter[k] !== null && n.frontmatter[k] !== '')) return tr(`corregir_cuota: ${a.ficha} no tiene cuota cargada; no hay nada que quitar.`, `corregir_cuota: ${a.ficha} has no quota loaded; there is nothing to remove.`); }
   }
   if (op.name === 'registrar_indicador' && !Number.isFinite(Number(a.valor))) return tr('registrar_indicador: «valor» debe ser un número.', 'registrar_indicador: “valor” must be a number.');
   if (op.name === 'actualizar_campos' || op.name === 'crear_ficha' || op.name === 'conectar') { const bad = checkOrigin(a); if (bad) return `${op.name}: ${bad}`; }
@@ -159,7 +174,7 @@ export function validateOp(op: Op, created: Set<string> = new Set()): string | n
 /** Id que crearía una operación crear_ficha (para que el resto del plan pueda referirse a ella). */
 export const createdIdOf = (op: Op) => (op.name === 'crear_ficha' && creatableType(op.args?.tipo) ? newId(op.args.tipo, String(op.args.nombre || '')) : null);
 /** A qué interruptor de autonomía pertenece cada operación. */
-const KIND: Record<string, 'agenda' | 'novedades' | 'contactos' | 'cifras'> = { crear_tarea: 'agenda', completar_tarea: 'agenda', reprogramar_tarea: 'agenda', agendar: 'agenda', cancelar_evento: 'agenda', registrar_novedad: 'novedades', calificar_distribuidor: 'cifras', actualizar_campos: 'novedades', cambiar_nombre: 'novedades', conectar: 'novedades', desconectar: 'novedades', crear_ficha: 'contactos', registrar_indicador: 'cifras' };
+const KIND: Record<string, 'agenda' | 'novedades' | 'contactos' | 'cifras'> = { crear_tarea: 'agenda', completar_tarea: 'agenda', reprogramar_tarea: 'agenda', agendar: 'agenda', cancelar_evento: 'agenda', registrar_novedad: 'novedades', calificar_distribuidor: 'cifras', borrar_indicador: 'cifras', corregir_cuota: 'cifras', actualizar_campos: 'novedades', cambiar_nombre: 'novedades', conectar: 'novedades', desconectar: 'novedades', crear_ficha: 'contactos', registrar_indicador: 'cifras' };
 export const kindOf = (op: Op) => KIND[op.name] || null;
 export const kindName = (k: string): string => ({ agenda: tr('tareas y agenda', 'tasks and agenda'), novedades: tr('novedades y datos de fichas', 'updates and note data'), contactos: tr('fichas nuevas (contactos, empresas)', 'new notes (contacts, companies)'), cifras: tr('cifras e indicadores', 'figures and indicators') } as Record<string, string>)[k] || k;
 /**
@@ -198,6 +213,8 @@ export function describeOp(op: Op): string {
       return tr(`Agenda: «${eventTitle(a)}» el ${a.fecha}${a.hora ? ` a las ${a.hora}` : ''}${end}${linked(a).length ? ` · se anota en ${linked(a).join(', ')}` : ''}${det}`, `Agenda: “${eventTitle(a)}” on ${a.fecha}${a.hora ? ` at ${a.hora}` : ''}${end}${linked(a).length ? ` · noted in ${linked(a).join(', ')}` : ''}${det}`); }
     case 'cancelar_evento': return tr(`Quitar de la agenda «${a.titulo}» del ${a.fecha}`, `Remove from the agenda “${a.titulo}” of ${a.fecha}`);
     case 'calificar_distribuidor': { const d = scorecardDistributor(a.distribuidor); const vs = scorecardValues(a.valores).map(x => `${x.kpi} ${x.v}`).join(', '); return tr(`Proponer al scorecard de ${d?.name || a.distribuidor} (${a.mes}): ${vs} · queda por aceptar`, `Propose to ${d?.name || a.distribuidor}'s scorecard (${a.mes}): ${vs} · waits to be accepted`); }
+    case 'borrar_indicador': return tr(`BORRAR el indicador «${findKpi(a.nombre)?.name || a.nombre}» (motivo: ${a.motivo})`, `DELETE the indicator “${findKpi(a.nombre)?.name || a.nombre}” (reason: ${a.motivo})`);
+    case 'corregir_cuota': { const has = a.meta !== undefined && a.meta !== null && a.meta !== ''; return has ? tr(`Cambiar la cuota anual de ${a.ficha} a ${cases(a.meta)} cajas (motivo: ${a.motivo}; fuente: ${a.fuente})`, `Change ${a.ficha}'s annual quota to ${cases(a.meta)} cases (reason: ${a.motivo}; source: ${a.fuente})`) : tr(`QUITAR la cuota anual de ${a.ficha} (motivo: ${a.motivo})`, `REMOVE ${a.ficha}'s annual quota (reason: ${a.motivo})`); }
     case 'registrar_indicador': return tr(`Indicador «${a.nombre}»: ${a.valor}${a.unidad ? ' ' + a.unidad : ''}`, `Indicator “${a.nombre}”: ${a.valor}${a.unidad ? ' ' + a.unidad : ''}`);
     case 'cambiar_nombre': { const n = (loadBrainGraph().allNodes || []).find(x => x.id === String(a.ficha)); return tr(`Cambiar el nombre de ${a.ficha}: «${n ? titleName(n.title) : '?'}» → «${String(a.nombre).trim()}»`, `Rename ${a.ficha}: “${n ? titleName(n.title) : '?'}” → “${String(a.nombre).trim()}”`) + originSuffix(a); }
     case 'actualizar_campos': return tr(`Actualizar ${a.ficha}: `, `Update ${a.ficha}: `) + Object.entries(a.campos || {}).map(([k, v]) => `${k} = ${String(v).slice(0, 60)}`).join(', ') + originSuffix(a);
@@ -271,6 +288,20 @@ export function executeOp(op: Op): string {
       const vals = scorecardValues(a.valores);
       scorecardSet(d.slug, String(a.mes), vals.map(x => ({ kpi: x.kpi, v: x.v, note: a.nota })), { id: 'cerebro', name: by }, 'brain', 'pending');
       return tr(`Scorecard de ${d.name} (${a.mes}): ${vals.length} ${vals.length === 1 ? 'valor propuesto' : 'valores propuestos'}, por aceptar en /scorecard`, `${d.name} scorecard (${a.mes}): ${vals.length} proposed ${vals.length === 1 ? 'value' : 'values'}, to accept in /scorecard`);
+    }
+    case 'borrar_indicador': { const k = findKpi(a.nombre); if (!k || !deleteKpi(vault, k.id)) throw new Error(tr('No se encontró el indicador.', 'The indicator was not found.')); return tr(`Indicador «${k.name}» borrado (se puede deshacer desde el diario)`, `Indicator “${k.name}” deleted (can be undone from the journal)`); }
+    case 'corregir_cuota': {
+      const f = nodeOk(a.ficha)!; const has = a.meta !== undefined && a.meta !== null && a.meta !== ''; const meta = has ? cases(a.meta) : null; const now = new Date().toISOString();
+      let antes: unknown = null;
+      const u = updateNoteFile(f, fm => {
+        antes = QUOTA_FIELDS.map(k => fm[k]).find(v => v !== undefined && v !== null && v !== '') ?? null;
+        for (const k of QUOTA_FIELDS) delete fm[k];
+        if (meta !== null) { fm.target_cases_year = meta; stampFields(fm, ['target_cases_year'], { clase: a.clase, fuente: a.fuente, por: by, at: now }); }
+        else if (fm.field_sources && typeof fm.field_sources === 'object') for (const k of QUOTA_FIELDS) delete fm.field_sources[k];
+        fm.last_updated_by = by;
+      });
+      if (!u.ok) throw new Error(u.error);
+      return meta !== null ? tr(`${a.ficha}: cuota anual ${antes ?? '—'} → ${meta} cajas`, `${a.ficha}: annual quota ${antes ?? '—'} → ${meta} cases`) : tr(`${a.ficha}: cuota anual de ${antes ?? '—'} cajas quitada (se puede deshacer desde el diario)`, `${a.ficha}: annual quota of ${antes ?? '—'} cases removed (can be undone from the journal)`);
     }
     case 'registrar_indicador': { const k = setKpi(vault, { name: a.nombre, value: Number(a.valor), unit: a.unidad, target: a.meta, period: a.periodo, startDate: a.inicio, endDate: a.fin, baseline: a.arranque, direction: a.sentido, note: a.nota }, by); return tr(`Indicador «${k.name}» = ${k.value}${k.unit ? ' ' + k.unit : ''}`, `Indicator “${k.name}” = ${k.value}${k.unit ? ' ' + k.unit : ''}`); }
     case 'cambiar_nombre': {

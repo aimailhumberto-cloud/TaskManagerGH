@@ -72,6 +72,7 @@
     "test:rescate": "tsx scripts/test-rescate.ts",
     "test:panel": "tsx scripts/test-panel.ts",
     "test:contrato": "tsx scripts/test-contrato.ts",
+    "test:arreglos-agente": "tsx scripts/test-arreglos-agente.ts",
     "esperas": "tsx scripts/esperas.ts",
     "test:motor": "SMJ_VAULT_PATH=vault tsx scripts/test-motor.ts",
     "test:e2e-motor": "python3 scripts/e2e-motor.py",

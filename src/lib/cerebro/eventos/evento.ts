@@ -50,15 +50,20 @@ export function leerEventos(vault: string, opts: { meses?: number; now?: Date } 
   }
   return [...last.values()].sort((a, b) => b.at.localeCompare(a.at));
 }
-/** Eventos que tocan alguna de estas fichas (como tema, participante o mencionada), lo más nuevo primero. */
-export function eventosDe(vault: string, ids: Iterable<string>, opts: { dias?: number; limit?: number; now?: Date } = {}): Evento[] {
-  const want = new Set([...ids].map(String)); if (!want.size) return [];
+/**
+ * Eventos que tocan alguna de estas fichas (como tema, participante o mencionada), lo más nuevo primero.
+ * `soloParticipo`: fichas que cuentan solo si fueron el tema o participaron (no por una mención suelta):
+ * la gente alrededor de una ficha no arrastra a ella todo evento donde la nombraron.
+ */
+export function eventosDe(vault: string, ids: Iterable<string>, opts: { dias?: number; limit?: number; now?: Date; soloParticipo?: Iterable<string> } = {}): Evento[] {
+  const want = new Set([...ids].map(String)); const part = new Set([...(opts.soloParticipo || [])].map(String)); if (!want.size && !part.size) return [];
+  const isPart = (id: string) => want.has(id) || part.has(id);
   const desde = new Date((opts.now || new Date()).getTime() - (opts.dias || 90) * 864e5).toISOString();
   // Un evento que se deshizo ya no cuenta como algo que pasó.
   let deshechos = new Set<string>(); try { deshechos = new Set(readJournal(vault, { since: desde, limit: 2000 }).filter(j => j.undoneAt).map(j => j.id)); } catch {}
   return leerEventos(vault, { meses: Math.ceil((opts.dias || 90) / 30) + 1, now: opts.now })
     .filter(e => e.at >= desde && !(e.changeId && deshechos.has(e.changeId)) && e.acciones.some(a => a.estado === 'hecho' || a.estado === 'espera'))
-    .filter(e => (e.tema && want.has(e.tema.id)) || e.participantes.some(p => want.has(p.id)) || e.mencionados.some(p => want.has(p.id)))
+    .filter(e => (e.tema && isPart(e.tema.id)) || e.participantes.some(p => isPart(p.id)) || e.mencionados.some(p => want.has(p.id)))
     .slice(0, opts.limit || 20);
 }
 /** Un evento por su caso (para marcar como hecho lo que esperaba cuando se aprueba). */
