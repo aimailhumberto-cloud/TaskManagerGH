@@ -31,6 +31,9 @@ export interface Stamp { clase?: string; fuente?: string; por: string; at: strin
 const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /** Revisa lo que el modelo mandó como origen. «verificado» no se puede poner por esta vía: afirma que alguien confirmó la fuente. */
+/** Una «fuente» que no dice de dónde sale el dato: el agente, el sistema, una IA. Con eso no se puede verificar nada. */
+const VAGUE = /^(el |la |un |una |the |an? )?(agente|agent|agente de ia|ai agent|asistente|assistant|ia|ai|chatgpt|gpt|claude|bot|cerebro|brain|sistema|system|app|aplicaci[oó]n|usuario|user|desconocid[oa]|unknown|n\/?a|ninguna|none|-+)\.?$/i;
+export const vagueSource = (f: unknown): boolean => typeof f === 'string' && VAGUE.test(f.trim());
 export function checkOrigin(args: { clase?: unknown; fuente?: unknown }): string | null {
   if (args.clase !== undefined && args.clase !== null && args.clase !== '') {
     const c = String(args.clase);
@@ -38,6 +41,7 @@ export function checkOrigin(args: { clase?: unknown; fuente?: unknown }): string
     if (!(ORIGIN_CLASSES as readonly string[]).includes(c)) return `«clase» debe ser una de: ${ORIGIN_CLASSES.join(', ')}.`;
   }
   if (args.fuente !== undefined && args.fuente !== null && (typeof args.fuente !== 'string' || args.fuente.length > 300)) return '«fuente» debe ser un texto de hasta 300 caracteres.';
+  if (vagueSource(args.fuente)) return `«fuente» «${String(args.fuente).trim()}» no dice de dónde sale el dato: pon quién lo dijo (por ejemplo «HB» o el nombre de la persona), el documento o el correo (asunto y fecha), o deja la fuente vacía si no se sabe.`;
   if (String(args.clase) === 'persona' && !String(args.fuente ?? '').trim()) return 'con «clase» persona, «fuente» es obligatoria: pon el nombre de quien lo dijo (el que pide), por ejemplo «HB».';
   return null;
 }

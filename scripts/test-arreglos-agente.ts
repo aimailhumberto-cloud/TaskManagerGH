@@ -154,6 +154,24 @@ async function main() {
     // B5: por la puerta: «pendientes» trae casos y tareas, sin gastar el modelo.
     const p = await call(cerebro, 'GET', '/api/agent/cerebro?q=pendientes');
     t('B5 «consultar pendientes» trae los casos abiertos Y las tareas vencidas o próximas, con una frase', p.j?.ok === true && Array.isArray(p.j?.abiertos) && p.j?.tareas?.vencidas >= 1 && /tarea/.test(String(p.j?.message || '')), JSON.stringify(p.j).slice(0, 300));
+    // ================= E. Lo que salió de la auditoría (13-dic) =================
+    plan.current = [{ name: 'preguntar', arguments: { pregunta: 'Eso es una consulta: usa Solo preguntar' } }];
+    const e1 = await call(cerebro, 'POST', '/api/agent/cerebro', { action: 'pedir', text: '¿Cuál es el plazo de pago de SanCas Belize?' });
+    t('E1 una consulta que entra como pedido se contesta y se cierra (no queda como pregunta)', e1.j?.status === 'respuesta' && e1.j?.caso?.cerrado === true && !!e1.j?.answer && e1.j?.caso?.paraPersona === e1.j?.answer.slice(0, 1200), `${e1.j?.status} · ${JSON.stringify(e1.j?.caso || {}).slice(0, 200)}`);
+    t('E2 y no queda entre los abiertos', !E.listRequests(vault).some(x => x.id === e1.j?.id && x.status === 'pregunta'));
+    const Or = await import('../src/lib/cerebro/origin');
+    t('E3 «agente», «ChatGPT», «el sistema» o «n/a» no valen como fuente', ['agente', 'Agente', 'el agente', 'ChatGPT', 'el sistema', 'n/a', 'AI'].every(f => /no dice de dónde sale/.test(String(Or.checkOrigin({ clase: 'persona', fuente: f })))));
+    t('E4 una fuente de verdad sí vale', ['HB', 'correo de Jenna Hector, 2 dic', 'Presentación de Belice'].every(f => Or.checkOrigin({ clase: 'persona', fuente: f }) === null));
+    t('E5 actualizar un contacto con fuente «agente» se rechaza', /no dice de dónde sale/.test(String(O.validateOp({ name: 'actualizar_campos', args: { ficha: 'person-jenna-hector', campos: { phone_mobile: '+1 555 0100' }, clase: 'persona', fuente: 'agente' } } as any))));
+    await pregunta('Revisa la cuota de SanCas Belize, para cerrar.');
+    const abiertas = E.listRequests(vault).filter(x => x.status === 'pregunta').map(x => x.id);
+    const cerradas = E.closeOldQuestions(vault, { now: new Date(Date.now() + 8 * 864e5) });
+    t('E6 la noche cierra las preguntas de más de una semana, con motivo y sin guardar nada', abiertas.length > 0 && abiertas.every(id => cerradas.includes(id)) && abiertas.every(id => { const r = E.listRequests(vault).find(x => x.id === id); return r?.status === 'cancelado' && /Nadie contestó/.test(r?.cancelReason || ''); }), `${abiertas.length} abiertas, ${cerradas.length} cerradas`);
+    const q9 = await pregunta('Revisa la cuota de SanCas Belize, de nuevo.');
+    t('E7 una pregunta de hoy no se cierra', !E.closeOldQuestions(vault).includes(q9.id) && E.listRequests(vault).find(x => x.id === q9.id)?.status === 'pregunta');
+    const N = await import('../src/lib/cerebro/night');
+    const noche = await N.runNight(vault, { listRequests: () => E.listRequests(vault), closeOld: () => ['ped-x', 'ped-y'], graph: () => ({ nodes: [], links: [] }) }, new Date());
+    t('E8 el resumen de la mañana dice cuántas cerró', noche.digest.cerradosViejos?.length === 2 && /Cerré 2 preguntas/.test(noche.texto), noche.texto.slice(0, 300));
   } finally { globalThis.fetch = real; }
 
   try { process.chdir(os.tmpdir()); fs.rmSync(root, { recursive: true, force: true }); } catch {}

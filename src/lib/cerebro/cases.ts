@@ -70,7 +70,8 @@ export function caseOf(r: CerebroRequest, opts: { canApprove?: boolean } = {}): 
     ...(pregunta ? { pregunta } : {}), ...(r.status === 'pendiente' && r.why ? { motivo: r.why } : {}), ...(r.changeId ? { deshacer: r.changeId } : {}),
     ...(r.decidedBy ? { decididoPor: `${r.decidedBy}${r.decidedVia ? ` (${r.decidedVia})` : ''}${r.approvalWords ? ` — «${r.approvalWords}»` : ''}` } : {}), ...(r.replacedBy ? { reemplazadoPor: r.replacedBy } : {}),
     texto, ahora,
-    paraPersona: paraPersona({ estado, guardado, esperando, noGuardado, porConfirmar, pregunta, why: r.why, deshacer: !!(r.changeId || r.partial?.changeId), parcial: !!r.partial?.saved?.length, paraTi: (r.evento?.pendientes || []).filter(x => x.quien === 'dueno' && guardado.some(g => g.includes(x.titulo))).map(x => `«${x.titulo}»${x.vence ? tr(` para el ${x.vence}`, ` due ${x.vence}`) : ''}`) }),
+    // Una consulta que entró como pedido: la respuesta ES lo que se le dice a la persona.
+    paraPersona: r.status === 'respuesta' && r.answer ? r.answer.slice(0, 1200) : paraPersona({ estado, guardado, esperando, noGuardado, porConfirmar, pregunta, why: r.why, deshacer: !!(r.changeId || r.partial?.changeId), parcial: !!r.partial?.saved?.length, paraTi: (r.evento?.pendientes || []).filter(x => x.quien === 'dueno' && guardado.some(g => g.includes(x.titulo))).map(x => `«${x.titulo}»${x.vence ? tr(` para el ${x.vence}`, ` due ${x.vence}`) : ''}`) }),
   };
 }
 

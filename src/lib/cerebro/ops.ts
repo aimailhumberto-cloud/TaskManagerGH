@@ -20,7 +20,7 @@ import { actorLabel } from '../actor';
 import type { ToolDef } from './ollama';
 import { tr, tw } from '../reqLang';
 import { structure, creatableType, creatableNames, canonRelation, relationNames, relationFits, PROTECTED_FIELDS } from './structure';
-import { checkOrigin, stampFields, stampRelation, dropRelationSource, markFieldsVerified, stampText, ORIGIN_HELP } from './origin';
+import { checkOrigin, vagueSource, stampFields, stampRelation, dropRelationSource, markFieldsVerified, stampText, ORIGIN_HELP } from './origin';
 import { listDistributors, setValues as scorecardSet } from '../scorecardStore';
 import { KPIS as SC_KPIS, kpiFrom, kpiOf, matchDistributor } from '../scorecardLoad';
 import { cleanNumber, isYm } from '../scorecard';
@@ -117,7 +117,7 @@ export function validateOp(op: Op, created: Set<string> = new Set()): string | n
   if (op.name === 'corregir_cuota') {
     if (typeOf(a.ficha) && typeOf(a.ficha) !== 'distributor') return tr(`corregir_cuota: «${a.ficha}» no es un distribuidor.`, `corregir_cuota: “${a.ficha}” is not a distributor.`);
     const hasMeta = a.meta !== undefined && a.meta !== null && a.meta !== '';
-    if (hasMeta) { const n = cases(a.meta); if (n === null || n < 0) return tr('corregir_cuota: «meta» debe ser un número de cajas (u omítela para quitar la cuota).', 'corregir_cuota: “meta” must be a number of cases (or leave it out to remove the quota).'); if (!String(a.fuente || '').trim()) return tr('corregir_cuota: con una meta nueva hace falta «fuente» (de dónde sale la cifra).', 'corregir_cuota: a new target needs “fuente” (where the figure comes from).'); }
+    if (hasMeta) { const n = cases(a.meta); if (n === null || n < 0) return tr('corregir_cuota: «meta» debe ser un número de cajas (u omítela para quitar la cuota).', 'corregir_cuota: “meta” must be a number of cases (or leave it out to remove the quota).'); if (!String(a.fuente || '').trim() || vagueSource(a.fuente)) return tr('corregir_cuota: con una meta nueva hace falta «fuente» (de dónde sale la cifra: documento, correo o quién lo dijo).', 'corregir_cuota: a new target needs “fuente” (where the figure comes from: document, email or who said it).'); }
     else { const f = nodeOk(a.ficha); const n = f ? readNoteStrict(f) : null; if (n && n.ok && !QUOTA_FIELDS.some(k => n.frontmatter[k] !== undefined && n.frontmatter[k] !== null && n.frontmatter[k] !== '')) return tr(`corregir_cuota: ${a.ficha} no tiene cuota cargada; no hay nada que quitar.`, `corregir_cuota: ${a.ficha} has no quota loaded; there is nothing to remove.`); }
   }
   if (op.name === 'registrar_indicador' && !Number.isFinite(Number(a.valor))) return tr('registrar_indicador: «valor» debe ser un número.', 'registrar_indicador: “valor” must be a number.');

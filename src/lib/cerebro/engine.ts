@@ -43,6 +43,8 @@ export interface CerebroRequest {
   decidedBy?: string; decidedAt?: string;
   /** Cuándo se cerró el caso (aplicado, rechazado, reemplazado, fallo…). */
   closedAt?: string;
+  /** Consulta que entró como pedido: la respuesta del Cerebro (el caso se cierra sin cambios). */
+  answer?: string;
   /** Cómo se decidió: una persona en la app, o un agente con su llave. Queda en el registro. */
   decidedVia?: 'persona' | 'agente';
   /** Conversación: lo que el Cerebro preguntó y lo que le respondieron. */
@@ -518,6 +520,12 @@ export async function pedir(input: { text: string; deep?: boolean; dryRun?: bool
       ops = resolveRefs(r.toolCalls.filter(c => !['buscar', 'preguntar', 'observar'].includes(c.name)).map(c => ({ name: c.name, args: c.args })));
       if (!ops.length && supuso.length && !ask && !searches.length && !leer) { const out = askOnce(supuso.join(' '), r); if (out) return out; continue; }
       if (!ops.length && supuso.length && !ask && !searches.length) return done({ ...stats(), status: leer ? 'respuesta' : 'pregunta', message: supuso.join(' ') , ...(leer ? { summary: 'nada que guardar' } : { dialog: [...dialog, { q: supuso.join(' ') }] }) });
+      // Una consulta que entró como pedido no se queda abierta como pregunta: se contesta y se cierra.
+      if (ask && !ops.length && !leer && /Eso es una consulta|That is a question, not a change/i.test(String(ask.args.pregunta || ''))) {
+        const a = await consultar(text, 'normal').catch(() => null);
+        const ans = a && a.ok ? a.answer : tr('Eso es una consulta, no un cambio, y no encontré datos para contestarla. Pregúntalo con «consultar».', 'That is a question, not a change, and I found no data to answer it. Ask it with “consultar”.');
+        return done({ ...stats(), status: 'respuesta', answer: ans, message: ans, summary: tr('consulta', 'question') });
+      }
       if (ask && !ops.length) { const out = askOnce(String(ask.args.pregunta || tr('Necesito un dato más.', 'I need one more detail.')).slice(0, 500), r); if (out) return out; continue; }
       if (!r.toolCalls.length && r.content.trim() && !leer) { const out = askOnce(r.content.trim().slice(0, 800), r); if (out) return out; continue; }
       if (!r.toolCalls.length) { const q = r.content.trim().slice(0, 800); return done(q ? { ...stats(), status: 'pregunta', message: q, dialog: [...dialog, { q }] } : { ...stats(), status: 'no_entendido', message: tr('No entendí el pedido. Dilo de otra forma.', 'I did not understand the request. Say it another way.') }); }
@@ -750,6 +758,22 @@ export function cerrarPregunta(vault: string, id: string, porCaso: string): bool
   const r = listRequests(vault).find(x => x.id === id); if (!r || r.status !== 'pregunta') return false;
   saveRequest(vault, { ...r, status: 'reemplazado', replacedBy: porCaso, esperaPersona: false, closedAt: new Date().toISOString(), message: tr(`La respuesta llegó como el caso ${porCaso}.`, `The answer came as case ${porCaso}.`) });
   return true;
+}
+/**
+ * Preguntas viejas: una pregunta del Cerebro que nadie contestó en `dias` (7) se cierra sola, con motivo, para que no quede colgada.
+ * Incluye las del formato viejo (sin «faltan») que la regla de 24 h no toca. Las de «se lo pregunto a mi persona» esperan el doble.
+ * No guarda nada en las fichas: si sigue haciendo falta, se pide de nuevo.
+ */
+export function closeOldQuestions(vault: string, opts: { dias?: number; now?: Date } = {}): string[] {
+  const now = (opts.now || new Date()).getTime(); const dias = opts.dias ?? 7; const out: string[] = [];
+  for (const r of listRequests(vault)) {
+    if (r.status !== 'pregunta') continue;
+    const edad = (now - Date.parse(r.at)) / DAY; if (!(edad > (r.esperaPersona ? dias * 2 : dias))) continue;
+    const motivo = tr(`Nadie contestó la pregunta en ${Math.floor(edad)} días; la noche la cerró sin guardar nada. Si todavía hace falta, pídelo de nuevo.`, `No one answered the question in ${Math.floor(edad)} days; the night closed it without saving anything. If it is still needed, ask again.`);
+    saveRequest(vault, { ...r, status: 'cancelado', cancelReason: motivo, esperaPersona: false, decidedBy: tw('Cerebro (noche)', 'Brain (night)'), decidedVia: 'persona', decidedAt: new Date(now).toISOString() });
+    out.push(r.id);
+  }
+  return out;
 }
 /** Cancelar un caso abierto, con motivo. Queda cerrado «sin cambios» y registrado quién lo canceló y por qué. */
 export function cancelar(id: string, motivo: string): { ok: boolean; status: number; error?: string; request?: CerebroRequest } {

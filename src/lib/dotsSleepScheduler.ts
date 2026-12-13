@@ -35,11 +35,12 @@ export function runNightOnce(vaultPath: string, now: Date = new Date()): boolean
     const { needsNight, runNight } = require('./cerebro/night');
     if (nightRunning.has(vaultPath) || !needsNight(vaultPath, now)) return false;
     nightRunning.add(vaultPath);
-    const { advanceStaleIds, listRequests } = require('./cerebro/engine');
+    const { advanceStaleIds, listRequests, closeOldQuestions } = require('./cerebro/engine');
     const { currentBrain } = require('./brainContext');
     runNight(vaultPath, {
       listRequests: () => listRequests(vaultPath),
       advance: () => advanceStaleIds({ limit: 25, force: true }),
+      closeOld: () => closeOldQuestions(vaultPath),
       graph: () => { const g = loadBrainGraph(); return { nodes: (g.allNodes || g.nodes) as any, links: g.links as any }; },
       readOnly: !!currentBrain?.()?.readOnly,
     }, now).then((r: any) => console.log(`[cerebro-noche] ${r.corridaDia}: sesión ${r.sesion?.escrita ? 'escrita' : 'sin escribir'}, ${r.digest.avanzados.length} casos avanzados${r.errores.length ? `, errores: ${r.errores.join(' | ')}` : ''}`))

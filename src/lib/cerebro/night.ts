@@ -47,6 +47,8 @@ export interface Digest {
   aprobadosPorPersona: number;
   /** Los que avanzó la regla de las 24 h esa noche. */
   avanzados: string[];
+  /** Preguntas de más de una semana sin respuesta que la noche cerró (sin guardar nada). */
+  cerradosViejos?: string[];
   /** Todo lo que sigue abierto ahora. */
   abiertos: { preguntas: number; esperandoAprobacion: number; esperaMasDe24h: number; esperaPorCategoria: Record<string, number>; masViejoDias: number | null };
   /** Casos que tocaron ese día (abrieron, cerraron o decidieron): van a la sesión. */
@@ -150,6 +152,7 @@ export function morningText(d: Digest, a: Audit): string {
   const c = d.cerrados, o = d.abiertos, no = c.cancelados + c.rechazados;
   L.push(tw(`Ayer (${d.dia}) ${d.entraron === 1 ? 'entró 1 pedido' : `entraron ${d.entraron} pedidos`}. Se guardaron ${c.guardados} (${d.guardadosSolos} ${d.guardadosSolos === 1 ? 'solo' : 'solos'}, ${d.aprobadosPorPersona} aprobados por una persona), ${c.sinCambios} sin cambios, ${no} cancelados o rechazados, ${c.fallos} ${c.fallos === 1 ? 'falló' : 'fallaron'}.`,
     `Yesterday (${d.dia}) ${d.entraron === 1 ? '1 request came in' : `${d.entraron} requests came in`}. ${c.guardados} were saved (${d.guardadosSolos} on their own, ${d.aprobadosPorPersona} approved by a person), ${c.sinCambios} with no changes, ${no} cancelled or rejected, ${c.fallos} failed.`));
+  if (d.cerradosViejos?.length) L.push(tw(`Cerré ${d.cerradosViejos.length === 1 ? '1 pregunta' : `${d.cerradosViejos.length} preguntas`} que nadie contestó en más de una semana (no se guardó nada; si hace falta, se pide de nuevo).`, `I closed ${d.cerradosViejos.length === 1 ? '1 question' : `${d.cerradosViejos.length} questions`} no one answered in over a week (nothing was saved; if needed, ask again).`));
   if (d.avanzados.length) L.push(tw(`${d.avanzados.length === 1 ? 'Avanzó solo 1 caso' : `Avanzaron solos ${d.avanzados.length} casos`} de más de 24 h sin respuesta: siguió con lo seguro y lo demás quedó por confirmar.`, `${cnt(d.avanzados.length, '', '', '1 case', `${d.avanzados.length} cases`)} with no answer for over 24 h moved on by itself: it went on with what is certain and the rest stays to confirm.`));
   if (o.esperandoAprobacion || o.preguntas) {
     const cats = Object.entries(o.esperaPorCategoria).sort((x, y) => y[1] - x[1]).map(([k, n]) => `${k} ${n}`).join(', ');
@@ -242,6 +245,8 @@ export interface NightDeps {
   listRequests: () => CerebroRequest[];
   /** La regla de 24 h: devuelve los casos que avanzó. Sin esto no se avanza nada (por ejemplo, un cerebro de solo lectura). */
   advance?: () => Promise<string[]>;
+  /** Cierra las preguntas que nadie contestó en una semana. Devuelve los ids cerrados. */
+  closeOld?: () => string[];
   graph: () => { nodes: AuditNode[]; links: { source: string; target: string }[] };
   /** Un cerebro de solo lectura no escribe ni la sesión. */
   readOnly?: boolean;
@@ -251,11 +256,14 @@ export async function runNight(vault: string, deps: NightDeps, now = new Date())
   const errores: string[] = [];
   let avanzados: string[] = [];
   if (deps.advance && !deps.readOnly) { try { avanzados = await deps.advance(); } catch (e: any) { errores.push(`avance: ${String(e?.message || e).slice(0, 160)}`); } }
+  let cerradosViejos: string[] = [];
+  if (deps.closeOld && !deps.readOnly) { try { cerradosViejos = deps.closeOld(); } catch (e: any) { errores.push(`preguntas viejas: ${String(e?.message || e).slice(0, 160)}`); } }
   const day = coveredDay(now);
   let reqs: CerebroRequest[] = []; let g: ReturnType<NightDeps['graph']> = { nodes: [], links: [] };
   try { reqs = deps.listRequests(); } catch (e: any) { errores.push(`casos: ${String(e?.message || e).slice(0, 160)}`); }
   try { g = deps.graph(); } catch (e: any) { errores.push(`grafo: ${String(e?.message || e).slice(0, 160)}`); }
   const digest = digestOf(reqs, day, now, avanzados);
+  digest.cerradosViejos = cerradosViejos;
   const auditoria = auditEstructura(g.nodes, g.links, structure(), reqs, now);
   // Motor de eventos: qué se repartió ayer y a cuántas fichas (para revisar el reparto la primera semana).
   let lineaEventos = ''; try { lineaEventos = eventosDelDia(vault, day); } catch {}
