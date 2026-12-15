@@ -166,8 +166,8 @@ export interface Distributor {
   zones?: string[];
   source: 'original' | 'created'; createdAt: string; createdBy: Person | null; active: boolean;
 }
-export type ValueSource = 'manual' | 'original' | 'brain' | 'agent' | 'file' | 'powerbi' | 'storecheck' | 'email';
-export const VALUE_SOURCES: ValueSource[] = ['manual', 'original', 'brain', 'agent', 'file', 'powerbi', 'storecheck', 'email'];
+export type ValueSource = 'manual' | 'original' | 'brain' | 'agent' | 'file' | 'powerbi' | 'storecheck' | 'email' | 'distributor-data';
+export const VALUE_SOURCES: ValueSource[] = ['manual', 'original', 'brain', 'agent', 'file', 'powerbi', 'storecheck', 'email', 'distributor-data'];
 export interface Cell { v: number | null; src: ValueSource; by: string; at: string; note?: string; status?: 'ok' | 'pending' }
 export interface MonthRec {
   values: Record<string, Cell>;

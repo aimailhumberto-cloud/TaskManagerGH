@@ -63,14 +63,28 @@ export const excelDate = (n: number) => new Date(Math.round((n - 25569) * 864000
 
 /** Primera hoja del libro como filas de texto. Porcentajes salen ×100 («96» y no «0.96»); fechas, AAAA-MM-DD. */
 export function readXlsx(buf: Buffer): string[][] {
+  const sheets = readXlsxSheets(buf, { first: true });
+  if (!sheets.length) throw new XlsxError('The Excel file has no sheets.');
+  return sheets[0].rows;
+}
+
+/**
+ * Todas las hojas del libro, con su nombre y en su orden, como filas de texto (mismas reglas que readXlsx).
+ * `maxRows` sube el tope de filas por hoja (para los datos del distribuidor: venta por día y cliente).
+ */
+export function readXlsxSheets(buf: Buffer, opts: { maxRows?: number; first?: boolean } = {}): { name: string; rows: string[][] }[] {
+  const maxRows = Math.min(opts.maxRows ?? MAX_ROWS, 300_000);
   const files = unzip(buf, n => /^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|styles\.xml|worksheets\/[^/]+\.xml)$/.test(n));
   const wb = files.get('xl/workbook.xml')?.toString('utf8') || '';
   const rels = files.get('xl/_rels/workbook.xml.rels')?.toString('utf8') || '';
-  const rid = (wb.match(/<sheet\b[^>]*\br:id="([^"]+)"/) || [])[1];
-  let target = rid ? (rels.match(new RegExp(`<Relationship\\b[^>]*Id="${rid}"[^>]*Target="([^"]+)"`)) || rels.match(new RegExp(`<Relationship\\b[^>]*Target="([^"]+)"[^>]*Id="${rid}"`)) || [])[1] : '';
-  target = target ? 'xl/' + target.replace(/^\/?xl\//, '').replace(/^\//, '') : '';
-  const sheetName = files.has(target) ? target : [...files.keys()].filter(n => n.startsWith('xl/worksheets/')).sort()[0];
-  if (!sheetName) throw new XlsxError('The Excel file has no sheets.');
+  const targetOf = (rid: string) => {
+    let target = (rels.match(new RegExp(`<Relationship\\b[^>]*Id="${rid}"[^>]*Target="([^"]+)"`)) || rels.match(new RegExp(`<Relationship\\b[^>]*Target="([^"]+)"[^>]*Id="${rid}"`)) || [])[1] || '';
+    target = target ? 'xl/' + target.replace(/^\/?xl\//, '').replace(/^\//, '') : '';
+    return files.has(target) ? target : '';
+  };
+  const listed = [...wb.matchAll(/<sheet\b([^>]*)\/?>/g)].map(m => ({ name: ent((m[1].match(/\bname="([^"]*)"/) || [])[1] || ''), file: targetOf((m[1].match(/\br:id="([^"]+)"/) || [])[1] || '') })).filter(x => x.file);
+  const sheets = listed.length ? listed : [...files.keys()].filter(n => n.startsWith('xl/worksheets/')).sort().map((f, i) => ({ name: `Sheet${i + 1}`, file: f }));
+  if (!sheets.length) throw new XlsxError('The Excel file has no sheets.');
   const shared = [...(files.get('xl/sharedStrings.xml')?.toString('utf8') || '').matchAll(/<si>([\s\S]*?)<\/si>/g)].map(m => texts(m[1]));
   const styles = files.get('xl/styles.xml')?.toString('utf8') || '';
   const fmts = new Map([...styles.matchAll(/<numFmt\b[^>]*numFmtId="(\d+)"[^>]*formatCode="([^"]*)"/g)].map(m => [Number(m[1]), ent(m[2])]));
@@ -81,29 +95,36 @@ export function readXlsx(buf: Buffer): string[][] {
     if ((id >= 14 && id <= 22) || (id >= 45 && id <= 47) || (code && /[dmy]/i.test(code.replace(/"[^"]*"|\[[^\]]*\]/g, '')) && !/[0#]/.test(code))) return 'date';
     return '';
   };
-  const xml = files.get(sheetName)!.toString('utf8');
-  const rows: string[][] = [];
-  // Excel guarda una fila vacía con alto propio como <row .../>: sin el «/>» se tragaría la fila siguiente.
-  for (const rm of xml.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
-    const r = Number((rm[1].match(/\br="(\d+)"/) || [])[1] || rows.length + 1) - 1;
-    if (r >= MAX_ROWS) break;
-    const row: string[] = [];
-    for (const cm of (rm[2] || '').matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
-      const at = cm[1]; const ref = (at.match(/\br="([A-Z]+\d+)"/) || [])[1]; const c = ref ? colIndex(ref) : row.length;
-      if (c >= MAX_COLS) continue;
-      const t = (at.match(/\bt="(\w+)"/) || [])[1] || ''; const s = Number((at.match(/\bs="(\d+)"/) || [])[1] || 0);
-      const inner = cm[2] || ''; const v = (inner.match(/<v>([\s\S]*?)<\/v>/) || [])[1];
-      let val = '';
-      if (t === 's') val = shared[Number(v)] ?? '';
-      else if (t === 'inlineStr') val = texts(inner);
-      else if (t === 'str' || t === 'e') val = v !== undefined ? ent(v) : '';
-      else if (t === 'b') val = v === '1' ? 'TRUE' : 'FALSE';
-      else if (v !== undefined) { const n = Number(v); const k = kind(s); val = !Number.isFinite(n) ? ent(v) : k === 'pct' ? String(Math.round(n * 1e6) / 1e4) : k === 'date' ? excelDate(n) : String(n); }
-      row[c] = val;
+  const parse = (xml: string): string[][] => {
+    const rows: string[][] = [];
+    // Excel guarda una fila vacía con alto propio como <row .../>: sin el «/>» se tragaría la fila siguiente.
+    for (const rm of xml.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
+      const r = Number((rm[1].match(/\br="(\d+)"/) || [])[1] || rows.length + 1) - 1;
+      if (r >= maxRows) { if (opts.first) break; throw new XlsxError(`A sheet has more than ${maxRows.toLocaleString('en-US')} rows. Split the file by period.`); }
+      const row: string[] = [];
+      for (const cm of (rm[2] || '').matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+        const at = cm[1]; const ref = (at.match(/\br="([A-Z]+\d+)"/) || [])[1]; const c = ref ? colIndex(ref) : row.length;
+        if (c >= MAX_COLS) continue;
+        const t = (at.match(/\bt="(\w+)"/) || [])[1] || ''; const s = Number((at.match(/\bs="(\d+)"/) || [])[1] || 0);
+        const inner = cm[2] || ''; const v = (inner.match(/<v>([\s\S]*?)<\/v>/) || [])[1];
+        let val = '';
+        if (t === 's') val = shared[Number(v)] ?? '';
+        else if (t === 'inlineStr') val = texts(inner);
+        else if (t === 'str' || t === 'e') val = v !== undefined ? ent(v) : '';
+        else if (t === 'b') val = v === '1' ? 'TRUE' : 'FALSE';
+        else if (v !== undefined) { const n = Number(v); const k = kind(s); val = !Number.isFinite(n) ? ent(v) : k === 'pct' ? String(Math.round(n * 1e6) / 1e4) : k === 'date' ? excelDate(n) : String(n); }
+        row[c] = val;
+      }
+      rows[r] = Array.from({ length: row.length }, (_, i) => row[i] ?? '');
     }
-    rows[r] = Array.from({ length: row.length }, (_, i) => row[i] ?? '');
+    return Array.from({ length: rows.length }, (_, i) => rows[i] || []);
+  };
+  const out: { name: string; rows: string[][] }[] = [];
+  for (const sh of opts.first ? sheets.slice(0, 1) : sheets) {
+    // La primera hoja con el tope de siempre (5000 filas); las demás, con el que se pida.
+    out.push({ name: sh.name, rows: parse(files.get(sh.file)!.toString('utf8')) });
   }
-  return Array.from({ length: rows.length }, (_, i) => rows[i] || []);
+  return out;
 }
 
 // ---------------- escribir ----------------

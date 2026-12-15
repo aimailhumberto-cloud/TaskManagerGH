@@ -7,7 +7,7 @@
  */
 import * as path from 'path';
 import { completeBrainTask, createBrainTask, getPrimaryVaultPath, getUnifiedBrainTasks, loadBrainGraph, type BrainNode } from './smjBrainService';
-import { updateNoteFile } from './vaultFiles';
+import { pushRecentAction, updateNoteFile } from './vaultFiles';
 import { ensureDailySnapshot } from './vaultBackup';
 import { withChange } from './journal';
 import { accessTo, defaultLevelFor } from './privacy';
@@ -250,6 +250,24 @@ export async function gradeToFiche(d: Distributor, book: Book, ym: string, by: P
     fm.scorecard_trend = tr.delta; fm.scorecard_focus = fo;
     fm.scorecard_history = [line, ...hist].sort().reverse().slice(0, 24);
     fm.scorecard_closed_by = by.name;
+    fm.updated_at = new Date().toISOString();
+  }));
+  if (!result.ok) return { ok: false, why: result.error };
+  return { ok: true, ...(entry ? { changeId: entry.id } : {}) };
+}
+
+/**
+ * Una carga de datos del distribuidor aceptada deja una línea de novedad en su ficha (fecha, período, cajas, días, alertas),
+ * por el diario (se deshace). Los datos crudos no van al vault: viven en su almacén.
+ */
+export async function dataLoadToFiche(d: Distributor, line: string, by: Person, date = new Date().toISOString().slice(0, 10)): Promise<{ ok: boolean; changeId?: string; why?: string }> {
+  const n = findNode(d); if (!n) return { ok: false, why: 'not-linked' };
+  const abs = nodeFile(n); if (!abs) return { ok: false, why: 'outside-vault' };
+  const vault = getPrimaryVaultPath();
+  try { ensureDailySnapshot(vault); } catch {}
+  const { result, entry } = await withChange(vault, { actor: by.id, via: 'scorecard', route: '/api/scorecard/distdata', action: 'datos_distribuidor', note: `${d.short || d.name}: datos del distribuidor` }, () => updateNoteFile(abs, fm => {
+    pushRecentAction(fm, { date, type: 'datos_distribuidor', summary: line, source: 'Distributor data (Scorecard)', by: by.name });
+    fm.last_distributor_data_at = date;
     fm.updated_at = new Date().toISOString();
   }));
   if (!result.ok) return { ok: false, why: result.error };

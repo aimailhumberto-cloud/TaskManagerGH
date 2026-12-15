@@ -2,6 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import PageHero from '@/components/PageHero';
 import { useUiLang } from '@/lib/uiLang';
+import { DistributorsPage, DistDataLoad } from './DistributorsView';
 import {
   ORIGINAL, SMJ, WHAT_CHANGED, addMonths, cleanNumber, focus, hasOriginalValues, monthsOfYear, movers, prevActive, round1, scaleText, scoreMonth, trend,
   type Book, type Distributor, type Grade, type Kpi, type KpiResult, type MonthScore, type Person, type Region, type ScRole,
@@ -82,22 +83,24 @@ export default function ScorecardPage() {
   const [tab, setTab] = useState<Tab>('overview');
   const [structure, setStructure] = useState(false);
   const [access, setAccess] = useState(false);
+  const [dists, setDists] = useState(false);
 
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
-    const v = q.get('view'); if (v === 'company' || v === 'countries' || v === 'team' || v === 'portfolio') setView(v); if (v === 'structure') setStructure(true); if (v === 'access') setAccess(true);
+    const v = q.get('view'); if (v === 'company' || v === 'countries' || v === 'team' || v === 'portfolio') setView(v); if (v === 'structure') setStructure(true); if (v === 'access') setAccess(true); if (v === 'distributors') setDists(true);
     const m = q.get('ym'); if (m && /^20\d\d-(0[1-9]|1[0-2])$/.test(m)) setYm(m);
     const d = q.get('d'); if (d) setSlug(d);
     const t = q.get('tab'); if (t === 'score' || t === 'followup' || t === 'overview') setTab(t);
     setReady(true);
   }, []);
-  useEffect(() => { if (ready) setUrl(slug ? { d: slug, ym, tab: tab === 'overview' ? '' : tab } : structure ? { view: 'structure' } : access ? { view: 'access' } : { view: view || '', ym }); }, [ready, slug, ym, tab, view, structure, access]);
+  useEffect(() => { if (ready) setUrl(slug ? { d: slug, ym, tab: tab === 'overview' ? '' : tab } : structure ? { view: 'structure' } : access ? { view: 'access' } : dists ? { view: 'distributors' } : { view: view || '', ym }); }, [ready, slug, ym, tab, view, structure, access, dists]);
 
   if (!ready) return <Shell L={L}><p className="text-sm text-slate-500">{L('Cargando…', 'Loading…')}</p></Shell>;
   if (slug) return <DistributorPage slug={slug} ym={ym} setYm={setYm} tab={tab} setTab={setTab} back={() => { setSlug(''); setTab('overview'); }} L={L} locale={locale} />;
   if (structure) return <StructurePage back={() => setStructure(false)} open={s => { setStructure(false); setSlug(s); setTab('overview'); }} L={L} />;
   if (access) return <AccessPage back={() => setAccess(false)} L={L} locale={locale} />;
-  return <HomePage view={view} setView={setView} ym={ym} setYm={setYm} open={(s, t) => { setSlug(s); setTab(t || 'overview'); }} openStructure={() => setStructure(true)} openAccess={() => setAccess(true)} L={L} locale={locale} />;
+  if (dists) return <DistributorsPage back={() => setDists(false)} open={s => { setDists(false); setSlug(s); setTab('overview'); }} L={L} locale={locale} />;
+  return <HomePage view={view} setView={setView} ym={ym} setYm={setYm} open={(s, t) => { setSlug(s); setTab(t || 'overview'); }} openStructure={() => setStructure(true)} openAccess={() => setAccess(true)} openDists={() => setDists(true)} L={L} locale={locale} />;
 }
 
 function Shell({ children, L, compact }: { children: React.ReactNode; L: (es: string, en: string) => string; compact?: boolean }) {
@@ -111,7 +114,7 @@ function Shell({ children, L, compact }: { children: React.ReactNode; L: (es: st
 
 /* ---------------- inicio ---------------- */
 
-function HomePage({ view, setView, ym, setYm, open, openStructure, openAccess, L, locale }: { view: View | ''; setView: (v: View) => void; ym: string; setYm: (m: string) => void; open: (slug: string, tab?: Tab) => void; openStructure: () => void; openAccess: () => void; L: (es: string, en: string) => string; locale: string }) {
+function HomePage({ view, setView, ym, setYm, open, openStructure, openAccess, openDists, L, locale }: { view: View | ''; setView: (v: View) => void; ym: string; setYm: (m: string) => void; open: (slug: string, tab?: Tab) => void; openStructure: () => void; openAccess: () => void; openDists: () => void; L: (es: string, en: string) => string; locale: string }) {
   const [data, setData] = useState<HomeData | null>(null);
   const [error, setError] = useState('');
   const [adding, setAdding] = useState(false);
@@ -142,6 +145,7 @@ function HomePage({ view, setView, ym, setYm, open, openStructure, openAccess, L
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex flex-wrap gap-1.5">
           {views.map(([v, label]) => <button key={v} type="button" onClick={() => setView(v)} className={`rounded-full border px-4 py-2 text-sm font-semibold ${data.view === v ? 'border-[#0a3fbf] bg-[#0a3fbf] text-white' : 'border-[#dbe4f3] bg-white text-slate-700'}`}>{label}</button>)}
+          <button type="button" onClick={openDists} className="rounded-full border border-[#dbe4f3] bg-white px-4 py-2 text-sm font-semibold text-slate-700">{L('Distribuidores: inventario y pedidos', 'Distributors: stock & orders')}</button>
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <MonthPicker ym={data.ym} onChange={setYm} locale={locale} />
@@ -539,6 +543,7 @@ function DistributorPage({ slug, ym, setYm, tab, setTab, back, L, locale }: { sl
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [present, setPresent] = useState(false);
+  const [dataLoad, setDataLoad] = useState(false);
 
   const load = useCallback(async () => {
     const q = new URLSearchParams({ d: slug }); if (ym) q.set('ym', ym);
@@ -595,9 +600,11 @@ function DistributorPage({ slug, ym, setYm, tab, setTab, back, L, locale }: { sl
         <div className="flex shrink-0 items-center gap-3">
           <Badge g={saved.grade} big />
           <div><p className="text-3xl font-bold text-slate-900">{fmt(saved.score)}</p><p className="text-xs text-slate-500"><Delta d={tr.delta} />{tr.prev && <> {L('vs', 'vs')} {monthName(tr.prev, locale, 'short')}</>}</p>{orig?.score != null && <p className="text-xs text-slate-500">{L('Fórmula original', 'Original formula')}: {fmt(orig.score)} · {orig.grade}</p>}</div>
+          {data.canEdit && <button type="button" className={ghost} onClick={() => setDataLoad(x => !x)}>{L('Cargar datos del distribuidor', 'Load distributor data')}</button>}
           <button type="button" className={btn} onClick={() => setPresent(true)}>Present</button>
         </div>
       </div>
+      {dataLoad && <DistDataLoad slug={d.slug} onDone={text => { setDataLoad(false); setMsg({ ok: true, text }); load(); }} L={L} locale={locale} />}
 
       <div className="flex flex-wrap items-center gap-3">
         <div className="flex gap-1 rounded-xl border border-[#dbe4f3] bg-white p-1">
